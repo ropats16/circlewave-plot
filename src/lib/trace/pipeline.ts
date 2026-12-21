@@ -9,6 +9,7 @@ import {
   type ContentBox,
 } from './resample'
 import { hollowSolidInteriors, zhangSuenThin } from './skeleton'
+import { buildInkCoverage, type InkMap } from './smooth'
 import { removeSpecks, thresholdLineArt } from './threshold'
 
 export interface PureTraceResult {
@@ -75,9 +76,17 @@ export function traceGrayscale(
   const minSpeckArea = Math.max(3, Math.floor(minLength * 0.5))
   let removedSpecks = 0
   let skeleton: Uint8Array
+  let ink: InkMap | undefined
 
   if (resolvedMode === 'lineart') {
-    const { mask } = thresholdLineArt(gray, width, height, threshold, effectiveInvert)
+    const { mask, cutoff, normalized } = thresholdLineArt(
+      gray,
+      width,
+      height,
+      threshold,
+      effectiveInvert,
+    )
+    ink = buildInkCoverage(normalized, width, height, cutoff)
     const speckStats = removeSpecks(mask, width, height, minSpeckArea)
     removedSpecks = speckStats.removedCount
 
@@ -99,7 +108,7 @@ export function traceGrayscale(
   }
 
   report(0.65, 'polylines')
-  const graph = buildSkeletonGraph(skeleton, width, height, { minLength })
+  const graph = buildSkeletonGraph(skeleton, width, height, { minLength, ink })
 
   if (graph.edges.length === 0) {
     const emptyWarnings: TraceWarning[] = ['empty', ...warnings]
