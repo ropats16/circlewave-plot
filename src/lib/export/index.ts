@@ -19,12 +19,13 @@ import type { AudioCodec, VideoCodec } from 'mediabunny'
 import { createRenderer } from '../render/index'
 import { totalDuration } from '../timeline'
 import type { ExportResult, ExportSettings, Scene } from '../types'
+import { WATERMARK_TEXT } from '../types'
 import { getChimeTimesInBounds, renderChimeTrack, scheduleChime } from './chime'
 
 export { CHIME_PARTIALS, getChimeTimesInBounds, playChime, renderChimeTrack, scheduleChime } from './chime'
 
 const AUDIO_SAMPLE_RATE = 48000
-const AUDIO_CHANNELS = 2
+const AUDIO_CHANNELS = 1 // mono chime: halves PCM memory on long exports
 const AUDIO_BITRATE = 128_000
 
 export interface ValidatedExportConfig {
@@ -62,10 +63,12 @@ export function normalizeExportDimensions(width: number, height: number): { widt
 
 /** Validate export settings; throws if watermarkText is empty or dimensions invalid. */
 export function validateExportSettings(settings: ExportSettings): ValidatedExportConfig {
-  const watermarkText = typeof settings.watermarkText === 'string' ? settings.watermarkText.trim() : ''
-  if (!watermarkText) {
+  const requested = typeof settings.watermarkText === 'string' ? settings.watermarkText.trim() : ''
+  if (!requested) {
     throw new Error('exportVideo: watermarkText is required and cannot be empty')
   }
+  // Never trust the caller: every export is burned with the canonical watermark.
+  const watermarkText = WATERMARK_TEXT
   if (!Number.isFinite(settings.width) || settings.width <= 0 || !Number.isFinite(settings.height) || settings.height <= 0) {
     throw new Error('exportVideo: width and height must be positive numbers')
   }
@@ -223,7 +226,7 @@ async function exportWithWebCodecs(
   let audioBuffer: AudioBuffer | null = null
   if (target.audioCodec) {
     try {
-      audioBuffer = await renderChimeTrack(scene.timeline, AUDIO_SAMPLE_RATE)
+      audioBuffer = await renderChimeTrack(scene.timeline, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS)
     } catch {
       audioBuffer = null
     }
@@ -317,6 +320,40 @@ async function exportWithWebCodecs(
   }
 }
 
+function stopTracks(tracks: MediaStreamTrack[]): void {
+  for (const track of tracks) {
+    try {
+      track.stop()
+    } catch {
+      // Ignore track stop errors
+    }
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError'
+}
+
+/** Resolve with `p`, or reject with AbortError as soon as `signal` aborts. */
+function raceAbort<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(makeAbortError())
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError())
+    signal.addEventListener('abort', onAbort, { once: true })
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(v)
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(e)
+      },
+    )
+  })
+}
+
 async function exportWithMediaRecorder(
   scene: Scene,
   config: ValidatedExportConfig,
@@ -355,7 +392,7 @@ async function exportWithMediaRecorder(
     try {
       audioCtx = new AudioCtxCtor()
       if (audioCtx.state === 'suspended') {
-        await audioCtx.resume().catch(() => {})
+        await raceAbort(audioCtx.resume().catch(() => {}), signal)
       }
       const dest = audioCtx.createMediaStreamDestination()
       const startAudioTime = audioCtx.currentTime + 0.05
@@ -364,23 +401,35 @@ async function exportWithMediaRecorder(
         scheduleChime(audioCtx, dest, startAudioTime + times[i], 0.85)
       }
       tracks.push(...dest.stream.getAudioTracks())
-    } catch {
+    } catch (err) {
       if (audioCtx) {
         await audioCtx.close().catch(() => {})
         audioCtx = null
       }
+      if (isAbortError(err)) {
+        stopTracks(tracks)
+        throw err
+      }
     }
   }
 
-  const combinedStream = new MediaStream(tracks)
-  const recorderOpts: MediaRecorderOptions = { videoBitsPerSecond: config.bitrate }
-  if (picked.mimeType) {
-    recorderOpts.mimeType = picked.mimeType
+  let recorder: MediaRecorder
+  let renderer: ReturnType<typeof createRenderer>
+  try {
+    throwIfAborted(signal)
+    const combinedStream = new MediaStream(tracks)
+    const recorderOpts: MediaRecorderOptions = { videoBitsPerSecond: config.bitrate }
+    if (picked.mimeType) {
+      recorderOpts.mimeType = picked.mimeType
+    }
+    recorder = new MediaRecorder(combinedStream, recorderOpts)
+    renderer = createRenderer(scene)
+  } catch (err) {
+    stopTracks(tracks)
+    if (audioCtx) void audioCtx.close().catch(() => {})
+    throw err
   }
-
-  const recorder = new MediaRecorder(combinedStream, recorderOpts)
   const chunks: Blob[] = []
-  const renderer = createRenderer(scene)
   const duration = Math.max(1 / config.fps, totalDuration(scene.timeline))
 
   return await new Promise<ExportResult>((resolve, reject) => {
@@ -395,13 +444,7 @@ async function exportWithMediaRecorder(
       if (signal) {
         signal.removeEventListener('abort', onAbort)
       }
-      for (const track of tracks) {
-        try {
-          track.stop()
-        } catch {
-          // Ignore track stop errors
-        }
-      }
+      stopTracks(tracks)
       if (audioCtx) {
         void audioCtx.close().catch(() => {})
         audioCtx = null
@@ -460,19 +503,44 @@ async function exportWithMediaRecorder(
       })
     }
 
-    // Draw initial frame at t = 0 before starting recorder
-    renderer.draw(ctx, 0, {
-      width: config.width,
-      height: config.height,
-      purpose: 'export',
-      watermarkText: config.watermarkText,
-    })
+    const fail = (err: unknown) => {
+      if (settled) return
+      settled = true
+      try {
+        if (recorder.state !== 'inactive') recorder.stop()
+      } catch {
+        // ignore
+      }
+      cleanup()
+      reject(err instanceof Error ? err : new Error(String(err)))
+    }
 
-    const startMs = performance.now()
-    recorder.start(250)
+    let startMs = 0
+    try {
+      // Draw initial frame at t = 0 before starting recorder
+      renderer.draw(ctx, 0, {
+        width: config.width,
+        height: config.height,
+        purpose: 'export',
+        watermarkText: config.watermarkText,
+      })
+      startMs = performance.now()
+      recorder.start(250)
+    } catch (err) {
+      fail(err)
+      return
+    }
 
     const tick = () => {
       if (settled) return
+      try {
+        step()
+      } catch (err) {
+        fail(err)
+      }
+    }
+
+    const step = () => {
       const elapsed = (performance.now() - startMs) / 1000
       const clamped = Math.min(elapsed, duration)
 

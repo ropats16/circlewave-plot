@@ -116,3 +116,15 @@ describe('chime synthesis schedule & headroom', () => {
     expect(sumGain).toBeLessThan(0.85)
   })
 })
+
+describe('watermark cannot be bypassed', () => {
+  const base = { width: 1080, height: 1920, fps: 30 as const, bitrate: 8e6, audio: false }
+  it('ignores caller-supplied text and burns the canonical watermark', () => {
+    for (const text of ['​', 'my-brand.com', ' aibuildspace.com ', 'x']) {
+      expect(validateExportSettings({ ...base, watermarkText: text }).watermarkText).toBe(WATERMARK_TEXT)
+    }
+  })
+  it('still rejects empty text', () => {
+    expect(() => validateExportSettings({ ...base, watermarkText: '   ' })).toThrow()
+  })
+})
