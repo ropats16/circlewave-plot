@@ -9,6 +9,8 @@ const THUMBNAIL_MAX_PX = 180
 
 let idbStore: UseStore | null = null
 let useMemoryFallback = false
+/** True once a real IndexedDB failed mid-session: persisted data may still exist. */
+let degraded = false
 
 // In-memory fallback used when IndexedDB is unavailable (e.g., private browsing or Node tests).
 let memoryImages: StoredImage[] = []
@@ -42,7 +44,7 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
 function getStore(): UseStore | null {
   if (useMemoryFallback) return null
   if (!hasIndexedDB()) {
-    useMemoryFallback = true
+    useMemoryFallback = true // storage simply unavailable: memory-only session
     return null
   }
   if (!idbStore) {
@@ -50,6 +52,7 @@ function getStore(): UseStore | null {
       idbStore = createStore('circlewave-db', 'circlewave-kv')
     } catch {
       useMemoryFallback = true
+      degraded = true
       return null
     }
   }
@@ -62,6 +65,7 @@ export function isStoragePersistent(): boolean {
 
 /** Reset internal in-memory state (useful for tests). */
 export function _resetMemoryStorageForTests(): void {
+  degraded = false
   memoryImages = []
   memorySettings = null
 }
@@ -143,9 +147,18 @@ async function createThumbnail(blob: Blob): Promise<Blob> {
   }
 }
 
-async function readImagesFromStore(): Promise<StoredImage[]> {
+function assertDestructiveSafe(): void {
+  if (degraded) {
+    throw new StorageError('Browser storage stopped responding — your images may still be saved. Reload the page and try again.')
+  }
+}
+
+async function readImagesFromStore(strict = false): Promise<StoredImage[]> {
   const store = getStore()
-  if (!store) return [...memoryImages]
+  if (!store) {
+    if (strict) assertDestructiveSafe()
+    return [...memoryImages]
+  }
   try {
     const stored = await get<StoredImage[]>(IMAGES_KEY, store)
     if (!Array.isArray(stored)) return []
@@ -161,6 +174,8 @@ async function readImagesFromStore(): Promise<StoredImage[]> {
     return [...valid]
   } catch {
     useMemoryFallback = true
+    degraded = true
+    if (strict) assertDestructiveSafe()
     return [...memoryImages]
   }
 }
@@ -186,6 +201,7 @@ async function writeImagesToStore(images: StoredImage[], strict = false): Promis
       await set(IMAGES_KEY, sorted.slice(0, 5), store)
     } catch {
       useMemoryFallback = true
+      degraded = true
     }
   }
 }
@@ -221,7 +237,7 @@ export async function listImages(): Promise<StoredImage[]> {
 /** Delete a single stored image by ID. */
 export async function deleteImage(id: string): Promise<void> {
   await serialized(async () => {
-    const existing = await readImagesFromStore()
+    const existing = await readImagesFromStore(true)
     const filtered = existing.filter((item) => item.id !== id)
     await writeImagesToStore(filtered, true)
   })
@@ -231,6 +247,7 @@ export async function deleteImage(id: string): Promise<void> {
 export async function clearImages(): Promise<void> {
   await serialized(async () => {
     const store = getStore()
+    if (!store) assertDestructiveSafe()
     if (store) {
       try {
         await del(IMAGES_KEY, store)
@@ -254,6 +271,7 @@ export async function loadSettings(): Promise<AppSettings | null> {
     return clean
   } catch {
     useMemoryFallback = true
+    degraded = true
     return memorySettings ? sanitizeSettings(memorySettings) : null
   }
 }
@@ -268,5 +286,6 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     await set(SETTINGS_KEY, clean, store)
   } catch {
     useMemoryFallback = true
+    degraded = true
   }
 }

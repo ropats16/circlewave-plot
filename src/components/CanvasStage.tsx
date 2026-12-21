@@ -24,6 +24,8 @@ interface CanvasStageProps {
   onDropFile: (file: File) => void
   onSelectSample: (sample: SampleArtwork) => void
   onRetry: () => void
+  /** Re-trace with a higher threshold (offered when the trace looks noisy). Null hides it. */
+  onCleanup: (() => void) | null
   loadingSampleId: string | null
 }
 
@@ -52,6 +54,7 @@ export function CanvasStage({
   onDropFile,
   onSelectSample,
   onRetry,
+  onCleanup,
   loadingSampleId,
 }: CanvasStageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -400,6 +403,15 @@ export function CanvasStage({
                   {WARNING_LABELS[w]}
                 </span>
               ))}
+              {onCleanup && (warnings.includes('many-jumps') || warnings.includes('very-noisy')) && (
+                <button
+                  type="button"
+                  onClick={onCleanup}
+                  className="min-h-[44px] text-[11px] px-3 rounded-md border border-[#3fd0c4]/45 bg-[#3fd0c4]/10 text-[#3fd0c4] hover:bg-[#3fd0c4]/20 transition cursor-pointer"
+                >
+                  Clean up trace (raise threshold)
+                </button>
+              )}
             </div>
           )}
         </div>

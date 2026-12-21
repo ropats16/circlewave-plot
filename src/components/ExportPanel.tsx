@@ -66,7 +66,7 @@ export function ExportPanel({
   const includeAudio = audioOverride ?? defaultSound
 
   const currentKey = `${activeImage?.id ?? ''}:${sceneId(scene)}:${aspect}:${resolution}:${fps}:${includeAudio}:${timeline.harmonics.join(',')}:${timeline.roundSeconds}`
-  const activeCompleted = completed && completed.key === currentKey ? completed : null
+  const activeCompleted = ready && completed && completed.key === currentKey ? completed : null
   const result = activeCompleted?.result ?? null
   const downloadUrl = activeCompleted?.url ?? null
 

@@ -53,6 +53,14 @@ export interface PipelineState {
 const TRACE_DEBOUNCE_MS = 280
 const END_CARD_SECONDS = 5
 
+function isTouchDevice(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+}
+
+function makeTraceKey(t: AppSettings['trace']): string {
+  return `${t.mode}:${t.threshold}:${t.invert}`
+}
+
 function getPrefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -111,6 +119,8 @@ function playRoundChime(audioCtxRef: { current: AudioContext | null }, roundInde
 
 interface TraceOutput {
   imageId: string
+  /** Trace settings this output was produced with (stale-check for export). */
+  traceKey: string
   spectrum: Spectrum
   autoK: number
   ghost: ImageBitmap | null
@@ -186,6 +196,8 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
       try {
         const traceOpts = {
           ...DEFAULT_TRACE_OPTIONS,
+          // Touch devices: smaller raster keeps worker memory in check.
+          maxSize: isTouchDevice() ? 1024 : DEFAULT_TRACE_OPTIONS.maxSize,
           mode: settings.trace.mode,
           threshold: settings.trace.threshold,
           invert: settings.trace.invert,
@@ -229,6 +241,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
           prev?.ghost?.close()
           return {
             imageId: activeImage.id,
+            traceKey: `${settings.trace.mode}:${settings.trace.threshold}:${settings.trace.invert}`,
             spectrum,
             autoK: neededK,
             ghost: result.ghost ?? null,
@@ -352,9 +365,11 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
 
   const effectiveTime = Math.min(duration, currentTime)
 
+  // A pending re-trace (debounce window) counts as tracing: the scene is stale.
+  const traceStale = Boolean(tracedData && tracedData.traceKey !== makeTraceKey(settings.trace))
   const status: PipelineStatus = !activeImage
     ? 'idle'
-    : traceStatus === 'tracing'
+    : traceStatus === 'tracing' || traceStale
       ? 'tracing'
       : traceStatus === 'analyzing'
         ? 'analyzing'
@@ -487,6 +502,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
   }, [duration, unlockAudio])
 
   const restart = useCallback(() => {
+    unlockAudio()
     currentTimeRef.current = 0
     setCurrentTime(0)
     if (status === 'ready') {
@@ -496,7 +512,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     if (!prefersReducedMotion) {
       setIsPlaying(true)
     }
-  }, [status, drawCanvasFrame, prefersReducedMotion])
+  }, [status, drawCanvasFrame, prefersReducedMotion, unlockAudio])
 
   const seek = useCallback(
     (seconds: number) => {
