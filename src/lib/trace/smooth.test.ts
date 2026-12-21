@@ -136,6 +136,7 @@ describe('refineCenterline', () => {
         ink: useInk ? ink : undefined,
         smoothSigma: 0,
         simplifyEpsilon: 0,
+        fitTolerance: 0,
       })
       let sum = 0
       let count = 0

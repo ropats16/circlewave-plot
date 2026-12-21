@@ -10,7 +10,10 @@ import {
 } from './resample'
 import { hollowSolidInteriors, zhangSuenThin } from './skeleton'
 import { buildInkCoverage, type InkMap } from './smooth'
-import { removeSpecks, thresholdLineArt } from './threshold'
+import { fillSmallHoles, removeSpecks, thresholdLineArt } from './threshold'
+
+/** Enclosed background holes up to this many pixels are filled as pinholes. */
+const PINHOLE_MAX_AREA = 6
 
 export interface PureTraceResult {
   path: PointPath
@@ -89,6 +92,9 @@ export function traceGrayscale(
     ink = buildInkCoverage(normalized, width, height, cutoff)
     const speckStats = removeSpecks(mask, width, height, minSpeckArea)
     removedSpecks = speckStats.removedCount
+    // Pinholes where neighbouring strokes merge would thin into ladders and
+    // micro-loops; fill them before skeletonizing.
+    fillSmallHoles(mask, width, height, PINHOLE_MAX_AREA)
 
     report(0.5, 'skeleton')
     const hollowed = hollowSolidInteriors(mask, width, height)
