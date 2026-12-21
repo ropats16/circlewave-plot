@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { exportVideo } from '../lib/export'
+import { totalDuration } from '../lib/timeline'
 import {
   buildExportFilename,
   computeExportDimensions,
@@ -14,6 +15,21 @@ interface ExportPanelProps {
   aspect: AspectPreset
   timeline: Timeline
   defaultSound: boolean
+  /** False while (re)tracing: the scene may be stale. */
+  ready: boolean
+}
+
+// Stable per-object ids so any new Scene (re-trace, ghost toggle…) invalidates a finished export.
+const sceneIds = new WeakMap<Scene, number>()
+let nextSceneId = 1
+function sceneId(scene: Scene | null): number {
+  if (!scene) return 0
+  let id = sceneIds.get(scene)
+  if (!id) {
+    id = nextSceneId++
+    sceneIds.set(scene, id)
+  }
+  return id
 }
 
 function detectDefaultResolution(): ExportResolution {
@@ -29,6 +45,7 @@ export function ExportPanel({
   aspect,
   timeline,
   defaultSound,
+  ready,
 }: ExportPanelProps) {
   const [resolution, setResolution] = useState<ExportResolution>(detectDefaultResolution)
   const [fps, setFps] = useState<30 | 60>(30)
@@ -48,7 +65,7 @@ export function ExportPanel({
 
   const includeAudio = audioOverride ?? defaultSound
 
-  const currentKey = `${activeImage?.id ?? ''}:${aspect}:${timeline.harmonics.join(',')}:${timeline.roundSeconds}`
+  const currentKey = `${activeImage?.id ?? ''}:${sceneId(scene)}:${aspect}:${resolution}:${fps}:${includeAudio}:${timeline.harmonics.join(',')}:${timeline.roundSeconds}`
   const activeCompleted = completed && completed.key === currentKey ? completed : null
   const result = activeCompleted?.result ?? null
   const downloadUrl = activeCompleted?.url ?? null
@@ -64,6 +81,8 @@ export function ExportPanel({
   }, [])
 
   const dims = useMemo(() => computeExportDimensions(aspect, resolution), [aspect, resolution])
+  const exportSeconds = totalDuration(timeline)
+  const longExport = exportSeconds > 120 || (exportSeconds > 60 && resolution === '1080p' && detectDefaultResolution() === '720p')
 
   const filename = useMemo(() => {
     const ext = result?.extension ?? 'mp4'
@@ -71,7 +90,7 @@ export function ExportPanel({
   }, [activeImage?.name, timeline.harmonics, result?.extension])
 
   const handleExport = async () => {
-    if (!scene || exporting) return
+    if (!scene || !ready || exporting) return
     const controller = new AbortController()
     abortRef.current = controller
     setExporting(true)
@@ -220,7 +239,7 @@ export function ExportPanel({
         <button
           type="button"
           onClick={() => void handleExport()}
-          disabled={!scene}
+          disabled={!scene || !ready}
           className="w-full min-h-[48px] px-4 rounded-xl bg-[#e0b34a] text-[#050608] font-semibold text-sm hover:bg-[#edc462] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center justify-center gap-2 cursor-pointer"
         >
           <svg className="w-4 h-4" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -262,6 +281,16 @@ export function ExportPanel({
         </div>
       )}
 
+      {longExport && (
+        <p className="text-[11px] text-[#e0b34a]">
+          Long video ({Math.round(exportSeconds)}s). Encoding happens in memory — on phones prefer 720p or fewer/shorter rounds.
+        </p>
+      )}
+
+      {scene && !ready && (
+        <p className="text-[11px] text-[#7c8390]">Re-tracing… export unlocks when the new trace is ready.</p>
+      )}
+
       {!scene && (
         <p className="text-[11px] text-[#7c8390]">
           {activeImage
@@ -300,6 +329,11 @@ export function ExportPanel({
           >
             Download {filename}
           </a>
+          {includeAudio && !result.hasAudio && (
+            <p className="text-[11px] text-[#e0b34a]">
+              Exported without sound — this browser can’t encode audio. Try a current Chrome or Safari for chimes.
+            </p>
+          )}
         </div>
       )}
 

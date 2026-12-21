@@ -14,9 +14,34 @@ let useMemoryFallback = false
 let memoryImages: StoredImage[] = []
 let memorySettings: AppSettings | null = null
 
+/** Some browsers (privacy modes, sandboxed iframes) throw on merely reading `indexedDB`. */
+function hasIndexedDB(): boolean {
+  try {
+    return typeof indexedDB !== 'undefined' && indexedDB !== null
+  } catch {
+    return false
+  }
+}
+
+/** Error thrown when a destructive change could not be persisted. */
+export class StorageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'StorageError'
+  }
+}
+
+// Serialize every read-modify-write so concurrent saves/deletes can't drop entries.
+let mutationQueue: Promise<unknown> = Promise.resolve()
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const run = mutationQueue.then(fn, fn)
+  mutationQueue = run.catch(() => undefined)
+  return run
+}
+
 function getStore(): UseStore | null {
   if (useMemoryFallback) return null
-  if (typeof indexedDB === 'undefined') {
+  if (!hasIndexedDB()) {
     useMemoryFallback = true
     return null
   }
@@ -32,7 +57,7 @@ function getStore(): UseStore | null {
 }
 
 export function isStoragePersistent(): boolean {
-  return !useMemoryFallback && typeof indexedDB !== 'undefined'
+  return !useMemoryFallback && hasIndexedDB()
 }
 
 /** Reset internal in-memory state (useful for tests). */
@@ -140,7 +165,9 @@ async function readImagesFromStore(): Promise<StoredImage[]> {
   }
 }
 
-async function writeImagesToStore(images: StoredImage[]): Promise<void> {
+/** Persist the list. `strict` (deletes): throw if the persistent write fails,
+ *  so the UI never claims a private image is gone while it still exists. */
+async function writeImagesToStore(images: StoredImage[], strict = false): Promise<void> {
   const sorted = [...images]
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, MAX_STORED_IMAGES)
@@ -151,6 +178,9 @@ async function writeImagesToStore(images: StoredImage[]): Promise<void> {
   try {
     await set(IMAGES_KEY, sorted, store)
   } catch {
+    if (strict) {
+      throw new StorageError('Could not delete from browser storage. Please try again.')
+    }
     // Retry with fewer entries if quota exceeded, then fall back to memory.
     try {
       await set(IMAGES_KEY, sorted.slice(0, 5), store)
@@ -175,8 +205,10 @@ export async function saveImage(file: File | Blob, nameOverride?: string): Promi
     thumbnail,
   }
 
-  const existing = await readImagesFromStore()
-  await writeImagesToStore([record, ...existing])
+  await serialized(async () => {
+    const existing = await readImagesFromStore()
+    await writeImagesToStore([record, ...existing])
+  })
   return record
 }
 
@@ -188,21 +220,26 @@ export async function listImages(): Promise<StoredImage[]> {
 
 /** Delete a single stored image by ID. */
 export async function deleteImage(id: string): Promise<void> {
-  const existing = await readImagesFromStore()
-  const filtered = existing.filter((item) => item.id !== id)
-  await writeImagesToStore(filtered)
+  await serialized(async () => {
+    const existing = await readImagesFromStore()
+    const filtered = existing.filter((item) => item.id !== id)
+    await writeImagesToStore(filtered, true)
+  })
 }
 
 /** Remove all locally stored images. */
 export async function clearImages(): Promise<void> {
-  memoryImages = []
-  const store = getStore()
-  if (!store) return
-  try {
-    await del(IMAGES_KEY, store)
-  } catch {
-    useMemoryFallback = true
-  }
+  await serialized(async () => {
+    const store = getStore()
+    if (store) {
+      try {
+        await del(IMAGES_KEY, store)
+      } catch {
+        throw new StorageError('Could not clear browser storage. Please try again.')
+      }
+    }
+    memoryImages = []
+  })
 }
 
 /** Load persisted AppSettings from IndexedDB (or memory fallback). */

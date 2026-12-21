@@ -309,6 +309,7 @@ async function exportWithWebCodecs(
       mimeType,
       extension: target.container,
       method: 'webcodecs',
+      hasAudio: Boolean(audioSource),
     }
   } catch (err) {
     if (!finalized) {
@@ -500,6 +501,7 @@ async function exportWithMediaRecorder(
         mimeType: resolvedMime,
         extension,
         method: 'mediarecorder',
+        hasAudio: tracks.some((t) => t.kind === 'audio'),
       })
     }
 
@@ -583,12 +585,28 @@ export async function exportVideo(
 
   onProgress?.(0)
 
-  const webCodecsTarget = await selectWebCodecsTarget(config)
-  throwIfAborted(signal)
-
-  if (webCodecsTarget) {
-    return await exportWithWebCodecs(scene, config, webCodecsTarget, signal, onProgress)
+  // Own a private copy of the ghost: the live pipeline may close its bitmap
+  // (e.g. on re-trace) while this export is still drawing frames.
+  let ownGhost: ImageBitmap | null = null
+  if (scene.ghost && typeof createImageBitmap === 'function') {
+    try {
+      ownGhost = await createImageBitmap(scene.ghost)
+    } catch {
+      ownGhost = null
+    }
   }
+  const exportScene: Scene = { ...scene, ghost: ownGhost }
 
-  return await exportWithMediaRecorder(scene, config, signal, onProgress)
+  try {
+    const webCodecsTarget = await selectWebCodecsTarget(config)
+    throwIfAborted(signal)
+
+    if (webCodecsTarget) {
+      return await exportWithWebCodecs(exportScene, config, webCodecsTarget, signal, onProgress)
+    }
+
+    return await exportWithMediaRecorder(exportScene, config, signal, onProgress)
+  } finally {
+    ownGhost?.close()
+  }
 }

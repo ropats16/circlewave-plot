@@ -43,9 +43,12 @@ export function HarmonicsControls({
   if (schedule !== prevSchedule) {
     setPrevSchedule(schedule)
     if (schedule.kind === 'custom') {
-      const formatted = formatCustomSchedule(schedule.ks)
-      if (parseCustomSchedule(customInput).error !== null) {
-        setCustomInput(formatted)
+      // Overwrite the draft whenever it doesn't already describe this schedule
+      // (external change: hydration, reset). While typing, the draft parses to
+      // the same list we just emitted, so the user's text is preserved.
+      const draft = parseCustomSchedule(customInput)
+      if (draft.error !== null || draft.ks.join(',') !== schedule.ks.join(',')) {
+        setCustomInput(formatCustomSchedule(schedule.ks))
         setCustomError(null)
       }
     } else if (schedule.kind === 'fixed') {
