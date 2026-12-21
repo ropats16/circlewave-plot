@@ -104,6 +104,7 @@ export interface Epicycle {
 // analyze(path: PointPath): Spectrum
 // reconstruct(spectrum, k, outSamples): PointPath   (truncated to harmonics 0..k, outSamples power of 2)
 // epicycles(spectrum, axis: 'x'|'y', k, maxArms): Epicycle[]  (k ascending, k=1..min(k,maxArms))
+// harmonicsNeeded(spectrum, tolerance?): number     (smallest K with tail RMS <= tolerance, clamped to [8, MAX_K])
 
 // ---------- timeline ----------
 
@@ -218,6 +219,7 @@ export interface StoredImage {
 }
 
 export type HarmonicSchedule =
+  | { kind: 'auto' } // adaptive to spectrum (default)
   | { kind: 'preset' } // DEFAULT_KS
   | { kind: 'custom'; ks: number[] }
   | { kind: 'fixed'; k: number }

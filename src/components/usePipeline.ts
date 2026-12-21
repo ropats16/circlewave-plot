@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { analyze } from '../lib/fourier'
+import { analyze, harmonicsNeeded } from '../lib/fourier'
 import { createRenderer } from '../lib/render'
 import { chimeTimes, frameAt, scheduleToHarmonics, totalDuration } from '../lib/timeline'
 import { trace } from '../lib/trace'
@@ -33,6 +33,7 @@ export interface PipelineState {
   warnings: TraceWarning[]
   traceMeta: TraceMeta | null
   scene: Scene | null
+  autoK: number | null
   timeline: Timeline
   duration: number
   currentTime: number
@@ -111,6 +112,7 @@ function playRoundChime(audioCtxRef: { current: AudioContext | null }, roundInde
 interface TraceOutput {
   imageId: string
   spectrum: Spectrum
+  autoK: number
   ghost: ImageBitmap | null
   aspect: number
 }
@@ -145,13 +147,16 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
+  const validTraced = activeImage && tracedData?.imageId === activeImage.id ? tracedData : null
+  const autoK = validTraced?.autoK ?? null
+
   const timeline = useMemo<Timeline>(() => {
     return {
-      harmonics: scheduleToHarmonics(settings.schedule),
+      harmonics: scheduleToHarmonics(settings.schedule, autoK ?? undefined),
       roundSeconds: settings.roundSeconds,
       endCardSeconds: END_CARD_SECONDS,
     }
-  }, [settings.schedule, settings.roundSeconds])
+  }, [settings.schedule, autoK, settings.roundSeconds])
 
   const duration = useMemo(() => totalDuration(timeline), [timeline])
   const chimes = useMemo(() => chimeTimes(timeline), [timeline])
@@ -207,6 +212,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         setStage('Computing Fourier spectrum…')
 
         const spectrum = analyze(result.path)
+        const neededK = harmonicsNeeded(spectrum)
 
         if (cancelled || controller.signal.aborted) {
           result.ghost?.close()
@@ -224,6 +230,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
           return {
             imageId: activeImage.id,
             spectrum,
+            autoK: neededK,
             ghost: result.ghost ?? null,
             aspect: result.aspect || 1,
           }
@@ -263,8 +270,6 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     settings.trace.invert,
     retryCounter,
   ])
-
-  const validTraced = activeImage && tracedData?.imageId === activeImage.id ? tracedData : null
 
   // Derived Scene from spectrum + timeline + visual flags
   const scene = useMemo<Scene | null>(() => {
@@ -511,6 +516,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     warnings: activeImage ? warnings : [],
     traceMeta: activeImage ? traceMeta : null,
     scene: activeImage ? scene : null,
+    autoK,
     timeline,
     duration,
     currentTime: effectiveTime,

@@ -22,6 +22,7 @@ import {
   getScheduleLabel,
   validateUploadFile,
 } from './lib/storage/helpers'
+import { autoHarmonics } from './lib/timeline'
 import type { AppSettings, StoredImage } from './lib/types'
 
 function isDesktopViewport(): boolean {
@@ -70,6 +71,7 @@ export default function App() {
   }, [settings, settingsLoaded])
 
   const pipeline = usePipeline(activeImage, settings)
+  const autoKs = pipeline.autoK !== null ? autoHarmonics(pipeline.autoK) : null
 
   const handleIngestFile = useCallback(async (file: File) => {
     setUploadError(null)
@@ -343,13 +345,14 @@ export default function App() {
 
             <AccordionSection
               title="Harmonics Schedule"
-              subtitle={getScheduleLabel(settings.schedule)}
+              subtitle={getScheduleLabel(settings.schedule, autoKs)}
               badge={`${pipeline.duration}s`}
               accent="gold"
               defaultOpen={true}
             >
               <HarmonicsControls
                 schedule={settings.schedule}
+                autoK={pipeline.autoK}
                 roundSeconds={settings.roundSeconds}
                 onChangeSchedule={(schedule) => updateSettings({ schedule })}
                 onChangeRoundSeconds={(roundSeconds) => updateSettings({ roundSeconds })}
