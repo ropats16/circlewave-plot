@@ -105,12 +105,13 @@ function getOfflineAudioContextCtor(): OfflineAudioContextCtor | null {
 }
 
 /**
- * Synthesize the complete stereo audio track for a timeline with chimes placed
+ * Synthesize the complete (mono by default) audio track for a timeline with chimes placed
  * at every `chimeTimes(timeline)` timestamp via OfflineAudioContext.
  */
 export async function renderChimeTrack(
   timeline: Timeline,
   sampleRate = 48000,
+  channels = 1,
 ): Promise<AudioBuffer> {
   const Ctor = getOfflineAudioContextCtor()
   if (!Ctor) {
@@ -119,7 +120,7 @@ export async function renderChimeTrack(
 
   const duration = Math.max(0.1, totalDuration(timeline))
   const totalSamples = Math.max(1, Math.ceil(duration * sampleRate))
-  const offlineCtx = new Ctor(2, totalSamples, sampleRate)
+  const offlineCtx = new Ctor(channels, totalSamples, sampleRate)
 
   const master = offlineCtx.createGain()
   master.gain.value = 0.85
