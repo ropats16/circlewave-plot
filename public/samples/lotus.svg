@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <rect width="512" height="512" fill="#ffffff" />
+  <g stroke="#111111" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Central lotus petal -->
+    <path d="M256 76 C214 148 198 228 214 316 C228 352 242 372 256 382 C270 372 284 352 298 316 C314 228 298 148 256 76 Z" />
+    <!-- Inner left & right petals -->
+    <path d="M214 316 C166 254 142 184 152 126 C188 156 216 206 232 272" />
+    <path d="M298 316 C346 254 370 184 360 126 C324 156 296 206 280 272" />
+    <!-- Outer left & right petals -->
+    <path d="M236 374 C154 356 96 298 76 226 C132 230 182 262 216 324" />
+    <path d="M276 374 C358 356 416 298 436 226 C380 230 330 262 296 324" />
+    <!-- Lower calyx sepals -->
+    <path d="M126 352 C170 398 218 416 256 416 C294 416 342 398 386 352" />
+    <path d="M168 384 C202 426 232 438 256 440 C280 438 310 426 344 384" />
+    <!-- Center vein & geometric seed -->
+    <path d="M256 134 L256 348" />
+    <circle cx="256" cy="242" r="18" />
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <rect width="512" height="512" fill="#ffffff" />
+  <g stroke="#111111" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Outer celestial ring -->
+    <circle cx="256" cy="256" r="184" />
+    <circle cx="256" cy="256" r="142" />
+    <!-- Tilted orbital ellipses -->
+    <ellipse cx="256" cy="256" rx="184" ry="74" transform="rotate(-30 256 256)" />
+    <ellipse cx="256" cy="256" rx="184" ry="74" transform="rotate(30 256 256)" />
+    <!-- Eight-point compass star -->
+    <polygon points="256,88 280,232 424,256 280,280 256,424 232,280 88,256 232,232" />
+    <!-- Inner core -->
+    <circle cx="256" cy="256" r="34" />
+  </g>
+</svg>
