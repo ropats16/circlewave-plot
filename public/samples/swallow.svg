@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <rect width="512" height="512" fill="#ffffff" />
+  <g stroke="#111111" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Minimalist swallow silhouette in clean continuous line art -->
+    <path d="M432 162 L396 172 C376 154 344 152 324 172 L272 222 C230 156 176 106 106 78 C134 148 164 202 208 248 L112 288 C142 304 176 306 212 294 L164 388 L228 332 L248 424 L276 322 C314 304 352 274 378 230 C392 206 398 188 396 172" />
+    <!-- Secondary inner wing feather curve -->
+    <path d="M148 122 C188 158 222 198 248 242" />
+    <path d="M276 266 C306 254 334 234 354 206" />
+    <!-- Eye -->
+    <circle cx="362" cy="176" r="5" fill="#111111" />
+  </g>
+</svg>
