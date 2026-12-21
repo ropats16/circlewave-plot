@@ -6,6 +6,7 @@ import {
   chooseOutSamples,
   computeLayout,
   createRenderer,
+  chainScaleFor,
   evaluateChains,
   evaluateFourierExact,
   normToScreen,
@@ -142,7 +143,19 @@ describe('computeLayout', () => {
   })
 })
 
-describe('epicycle chain tip projection == pen within 1px', () => {
+const sumR = (arms: readonly { r: number }[]) => arms.reduce((a, b) => a + b.r, 0)
+function expectTipsEncodePen(
+  layout: ReturnType<typeof computeLayout>,
+  xTip: { x: number; y: number },
+  yTip: { x: number; y: number },
+  penNorm: { x: number; y: number },
+  scales: { x: number; y: number },
+) {
+  expect(Math.abs(xTip.x - (layout.xChainOrigin.x + (penNorm.x - layout.dcX) * scales.x))).toBeLessThan(1e-6)
+  expect(Math.abs(yTip.y - (layout.yChainOrigin.y + (penNorm.y - layout.dcY) * scales.y))).toBeLessThan(1e-6)
+}
+
+describe('compact epicycle chain tips encode the exact pen coordinate', () => {
   // Build a realistic spectrum from fixturePath (small n=512 so naive DFT is instant)
   const fixtureSpectrum = naiveAnalyze(fixturePath(512), 120)
   const circleSpectrum = naiveAnalyze(circlePath(256), 64)
@@ -179,12 +192,15 @@ describe('epicycle chain tip projection == pen within 1px', () => {
           for (let trial = 0; trial < 15; trial++) {
             const t = rand()
             const penNorm = evaluateFourierExact(spectrum, k, t)
-            const { pen, xChain, yChain } = evaluateChains(layout, xArms, yArms, k, t, penNorm)
+            const scales = { x: chainScaleFor(layout.scale, layout.xChainRadius, sumR(xArms)), y: chainScaleFor(layout.scale, layout.yChainRadius, sumR(yArms)) }
+            const { pen, xChain, yChain } = evaluateChains(layout, xArms, yArms, k, t, penNorm, scales)
 
             expect(xChain.residual).toBeNull()
             expect(yChain.residual).toBeNull()
-            expect(Math.abs(xChain.tip.x - pen.x)).toBeLessThan(1e-6)
-            expect(Math.abs(yChain.tip.y - pen.y)).toBeLessThan(1e-6)
+            expectTipsEncodePen(layout, xChain.tip, yChain.tip, penNorm, scales)
+            expect(Math.abs(pen.x - (layout.center.x + penNorm.x * layout.scale))).toBeLessThan(1e-6)
+            // Chain fits its slot
+            for (const c of xChain.circles) expect(Math.hypot(c.cx - layout.xChainOrigin.x, c.cy - layout.xChainOrigin.y) + c.r).toBeLessThanOrEqual(layout.xChainRadius + 1e-6)
             // Chain origins stay fixed regardless of t
             expect(xChain.origin).toEqual(layout.xChainOrigin)
             expect(yChain.origin).toEqual(layout.yChainOrigin)
@@ -215,16 +231,15 @@ describe('epicycle chain tip projection == pen within 1px', () => {
               const t = rand()
               // Test with both exact evaluation AND reconstructed path sampling
               const penNorm = trial % 2 === 0 ? evaluateFourierExact(spectrum, k, t) : sampleClosedPath(reconstructed, t)
-              const { pen, xChain, yChain } = evaluateChains(layout, xArms, yArms, k, t, penNorm)
+              const scales = { x: chainScaleFor(layout.scale, layout.xChainRadius, sumR(xArms)), y: chainScaleFor(layout.scale, layout.yChainRadius, sumR(yArms)) }
+              const { xChain, yChain } = evaluateChains(layout, xArms, yArms, k, t, penNorm, scales)
 
               expect(xChain.circles).toHaveLength(maxArms)
               expect(yChain.circles).toHaveLength(maxArms)
               expect(xChain.residual).not.toBeNull()
               expect(yChain.residual).not.toBeNull()
 
-              // Tip projection must match pen within 1px (exact to float precision)
-              expect(Math.abs(xChain.tip.x - pen.x)).toBeLessThan(1e-6)
-              expect(Math.abs(yChain.tip.y - pen.y)).toBeLessThan(1e-6)
+              expectTipsEncodePen(layout, xChain.tip, yChain.tip, penNorm, scales)
 
               // Verify residual arm starts at last drawn joint and ends at tip
               const lastXJoint = xChain.joints[xChain.joints.length - 1]

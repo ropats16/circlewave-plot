@@ -15,7 +15,52 @@ function createAbortError(): DOMException {
  * plus a content-cropped grayscale ghost ImageBitmap, running off the UI
  * thread inside a module Web Worker.
  */
-export const trace: TraceFn = (
+export const trace: TraceFn = async (image, options, signal, onProgress) => {
+  // Workers can't decode SVG via createImageBitmap; rasterize on main thread.
+  const source = (await isSvg(image)) ? await rasterizeSvg(image, options.maxSize) : image
+  if (signal?.aborted) throw createAbortError()
+  return traceInWorker(source, options, signal, onProgress)
+}
+
+async function isSvg(blob: Blob): Promise<boolean> {
+  if (blob.type.includes('svg')) return true
+  if (blob.type && blob.type !== 'text/xml' && blob.type !== 'application/xml' && blob.type !== 'text/plain') return false
+  const head = await blob.slice(0, 512).text()
+  return /<svg[\s>]/i.test(head)
+}
+
+/** Rasterize SVG to PNG at longest side = 2 * maxSize (crisp after downscale), on white. */
+async function rasterizeSvg(blob: Blob, maxSize: number): Promise<Blob> {
+  const url = URL.createObjectURL(blob.type.includes('svg') ? blob : new Blob([blob], { type: 'image/svg+xml' }))
+  try {
+    const img = new Image()
+    img.decoding = 'async'
+    img.src = url
+    await img.decode()
+    const w0 = img.naturalWidth || 1024
+    const h0 = img.naturalHeight || 1024
+    const scale = (2 * maxSize) / Math.max(w0, h0)
+    const w = Math.max(1, Math.round(w0 * scale))
+    const h = Math.max(1, Math.round(h0 * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('The source image could not be decoded.')
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.drawImage(img, 0, 0, w, h)
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('The source image could not be decoded.'))), 'image/png'),
+    )
+  } catch (err) {
+    throw err instanceof Error && err.message.includes('decoded') ? err : new Error('The source image could not be decoded.')
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+const traceInWorker = (
   image: Blob,
   options: TraceOptions,
   signal?: AbortSignal,

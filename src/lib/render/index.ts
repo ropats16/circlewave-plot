@@ -7,7 +7,7 @@
 import { epicycles, reconstruct } from '../fourier/index'
 import { frameAt } from '../timeline'
 import type { Epicycle, FrameInfo, PointPath, Renderer, RenderOptions, Scene } from '../types'
-import { evaluateChains, sampleClosedPath } from './epicycles'
+import { chainScaleFor, evaluateChains, sampleClosedPath } from './epicycles'
 import type { ChainGeometry } from './epicycles'
 import { chooseOutSamples, computeLayout, normToScreen } from './layout'
 import type { Point2D, RenderLayout } from './layout'
@@ -16,7 +16,7 @@ import type { Canvas2DContext } from './overlays'
 
 export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2 } from './layout'
 export type { Point2D, Rect, RenderLayout } from './layout'
-export { evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
+export { chainScaleFor, evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
 export type { ChainGeometry, ChainsEvaluation, EpicycleCircle, ResidualArm } from './epicycles'
 
 type OffscreenSurface = OffscreenCanvas | HTMLCanvasElement
@@ -207,14 +207,14 @@ function drawProjectionsAndPen(
   ctx.setLineDash([dashLen, dashLen])
   ctx.globalAlpha = 0.46
 
-  // Vertical dashed line: x-chain tip -> pen
+  // Dashed line: x-chain tip -> pen
   ctx.strokeStyle = xColor
   ctx.beginPath()
   ctx.moveTo(xTip.x, xTip.y)
   ctx.lineTo(pen.x, pen.y)
   ctx.stroke()
 
-  // Horizontal dashed line: y-chain tip -> pen
+  // Dashed line: y-chain tip -> pen
   ctx.strokeStyle = yColor
   ctx.beginPath()
   ctx.moveTo(yTip.x, yTip.y)
@@ -339,6 +339,13 @@ export function createRenderer(scene: Scene): Renderer {
     return true
   }
 
+  function parseHexColor(hex: string): [number, number, number] {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+    if (!m) return [154, 154, 154]
+    const v = parseInt(m[1], 16)
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
+  }
+
   function ensureTintedGhost(): OffscreenSurface | null {
     if (tintedGhostBuilt) return tintedGhostSurface
     tintedGhostBuilt = true
@@ -355,13 +362,28 @@ export function createRenderer(scene: Scene): Renderer {
       return null
     }
 
+    // Convert luminance -> alpha so lines render as faint theme-colored strokes on
+    // the dark background (like the reference), whatever the source background.
     gCtx.drawImage(ghost, 0, 0, w, h)
-    gCtx.globalCompositeOperation = 'multiply'
-    gCtx.fillStyle = scene.theme.ghost
-    gCtx.fillRect(0, 0, w, h)
-    gCtx.globalCompositeOperation = 'destination-in'
-    gCtx.drawImage(ghost, 0, 0, w, h)
-    gCtx.globalCompositeOperation = 'source-over'
+    try {
+      const img = gCtx.getImageData(0, 0, w, h)
+      const d = img.data
+      let sum = 0
+      for (let i = 0; i < d.length; i += 4) sum += d[i]
+      const darkLines = sum / (d.length / 4) > 127 // light background => dark lines
+      const [tr, tg, tb] = parseHexColor(scene.theme.ghost)
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = d[i] / 255
+        const a = darkLines ? 1 - lum : lum
+        d[i] = tr
+        d[i + 1] = tg
+        d[i + 2] = tb
+        d[i + 3] = Math.round(255 * Math.min(1, Math.max(0, (a - 0.08) / 0.92)))
+      }
+      gCtx.putImageData(img, 0, 0)
+    } catch {
+      // getImageData unavailable (mock ctx): keep plain ghost
+    }
 
     tintedGhostSurface = surf
     return tintedGhostSurface
@@ -460,6 +482,13 @@ export function createRenderer(scene: Scene): Renderer {
     return targetIdx
   }
 
+  // Constant per scene: radii sum of the fullest drawn chain, so chain scale
+  // stays fixed across rounds (no jumps as more arms appear).
+  const radiusSum = (axis: 'x' | 'y') =>
+    epicycles(scene.spectrum, axis, scene.maxArms, scene.maxArms).reduce((acc, a) => acc + a.r, 0)
+  const radiusSumX = radiusSum('x')
+  const radiusSumY = radiusSum('y')
+
   return {
     draw(ctx: Canvas2DContext, time: number, opts: RenderOptions): FrameInfo {
       if (disposed) {
@@ -539,6 +568,10 @@ export function createRenderer(scene: Scene): Renderer {
           roundData.kEff,
           frame.progress,
           penNorm,
+          {
+            x: chainScaleFor(layout.scale, layout.xChainRadius, radiusSumX),
+            y: chainScaleFor(layout.scale, layout.yChainRadius, radiusSumY),
+          },
         )
 
         // Bridge tiny sub-sample gap from last committed trace vertex to current pen tip

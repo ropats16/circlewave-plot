@@ -170,14 +170,21 @@ export function evaluateChain(
   }
 }
 
+/** Scale (px per normalized unit) that fits a chain whose radii sum to
+ *  `radiusSum` inside `radiusBudget`, never larger than the drawing scale. */
+export function chainScaleFor(drawScale: number, radiusBudget: number, radiusSum: number): number {
+  if (!(radiusSum > 0)) return drawScale
+  return Math.min(drawScale, radiusBudget / radiusSum)
+}
+
 /**
  * Evaluate both X-chain and Y-chain and pen position in screen pixels.
  *
- * When `kEff <= arms.length` (all harmonics are drawn explicitly) and `penNorm` is not
- * overridden, the pen is computed directly from the exact chain sums (zero residual needed).
- * When `kEff > arms.length` (undrawn higher harmonics exist), a residual arm connects
- * each chain's last joint to the exact pen projection so xChain.tip.x === pen.x and
- * yChain.tip.y === pen.y.
+ * Chains are drawn compactly at their own scale (`chainScales`, default = drawing
+ * scale) around fixed origins. When undrawn harmonics exist (kEff > arms), a
+ * residual arm closes the chain to the exact scaled value, so the chain tip always
+ * represents the true coordinate: xTip.x = origin.x + sx * (pen.x - dcX), and
+ * likewise for y. Dashed lines then connect each tip to the pen.
  */
 export function evaluateChains(
   layout: RenderLayout,
@@ -186,8 +193,11 @@ export function evaluateChains(
   kEff: number,
   t: number,
   penNorm: Point2D,
+  chainScales?: { x: number; y: number },
 ): ChainsEvaluation {
   const pen = normToScreen(layout, penNorm.x, penNorm.y)
+  const sx = chainScales?.x ?? layout.scale
+  const sy = chainScales?.y ?? layout.scale
   const needsResidualX = kEff > xArms.length
   const needsResidualY = kEff > yArms.length
 
@@ -196,8 +206,8 @@ export function evaluateChains(
     xArms,
     'x',
     t,
-    layout.scale,
-    pen.x,
+    sx,
+    layout.xChainOrigin.x + (penNorm.x - layout.dcX) * sx,
     needsResidualX,
   )
   const yChain = evaluateChain(
@@ -205,8 +215,8 @@ export function evaluateChains(
     yArms,
     'y',
     t,
-    layout.scale,
-    pen.y,
+    sy,
+    layout.yChainOrigin.y + (penNorm.y - layout.dcY) * sy,
     needsResidualY,
   )
 
