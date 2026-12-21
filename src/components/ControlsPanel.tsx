@@ -7,12 +7,13 @@ import {
   logSliderToK,
   parseCustomSchedule,
 } from '../lib/storage/helpers'
-import { clampK } from '../lib/timeline'
+import { autoHarmonics, clampK } from '../lib/timeline'
 import type { AppSettings, AspectPreset, HarmonicSchedule, TraceMode } from '../lib/types'
 import { DEFAULT_KS, MAX_K } from '../lib/types'
 
 interface HarmonicsControlsProps {
   schedule: HarmonicSchedule
+  autoK?: number | null
   roundSeconds: number
   onChangeSchedule: (schedule: HarmonicSchedule) => void
   onChangeRoundSeconds: (seconds: number) => void
@@ -22,6 +23,7 @@ const FIXED_K_PRESETS = [10, 50, 256, 2048, 65536]
 
 export function HarmonicsControls({
   schedule,
+  autoK = null,
   roundSeconds,
   onChangeSchedule,
   onChangeRoundSeconds,
@@ -52,6 +54,10 @@ export function HarmonicsControls({
   }
 
   const selectScheduleKind = (kind: HarmonicSchedule['kind']) => {
+    if (kind === 'auto') {
+      onChangeSchedule({ kind: 'auto' })
+      return
+    }
     if (kind === 'preset') {
       onChangeSchedule({ kind: 'preset' })
       return
@@ -81,6 +87,7 @@ export function HarmonicsControls({
     }
   }
 
+  const autoKs = autoK !== null ? autoHarmonics(autoK) : null
   const activeFixedK = schedule.kind === 'fixed' ? schedule.k : clampK(Number(fixedInput) || 256)
   const logSliderPos = kToLogSlider(activeFixedK)
   const logFillPct = (logSliderPos / LOG_SLIDER_MAX) * 100
@@ -96,13 +103,14 @@ export function HarmonicsControls({
         <div
           role="radiogroup"
           aria-label="Harmonic schedule mode"
-          className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#07090d] border border-[#1d222b]"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-[#07090d] border border-[#1d222b]"
         >
           {(
             [
-              { kind: 'preset', label: 'Preset' },
-              { kind: 'custom', label: 'Custom' },
-              { kind: 'fixed', label: 'Fixed k' },
+              { kind: 'auto', label: 'Auto', title: 'Adaptive harmonic schedule' },
+              { kind: 'preset', label: 'Reference', title: 'Reference 1 → 65,536' },
+              { kind: 'custom', label: 'Custom', title: 'Custom harmonic list' },
+              { kind: 'fixed', label: 'Fixed k', title: 'Single fixed harmonic count' },
             ] as const
           ).map((tab) => {
             const active = schedule.kind === tab.kind
@@ -112,8 +120,9 @@ export function HarmonicsControls({
                 type="button"
                 role="radio"
                 aria-checked={active}
+                title={tab.title}
                 onClick={() => selectScheduleKind(tab.kind)}
-                className={`min-h-[44px] rounded-lg text-xs font-medium transition cursor-pointer ${
+                className={`min-h-[44px] px-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer ${
                   active
                     ? 'bg-[#171d27] text-[#3fd0c4] border border-[#3fd0c4]/40'
                     : 'text-[#9aa1ad] hover:text-white border border-transparent'
@@ -127,11 +136,49 @@ export function HarmonicsControls({
       </div>
 
       {/* Mode-specific details */}
+      {schedule.kind === 'auto' && (
+        <div className="rounded-xl border border-[#1a202a] bg-[#07090d] p-3">
+          {autoKs ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs mb-2">
+                <span className="text-[#cfd5df] font-medium">
+                  Auto · {formatK(autoKs[0])} → {formatK(autoKs[autoKs.length - 1])} ({autoKs.length}{' '}
+                  round{autoKs.length === 1 ? '' : 's'})
+                </span>
+                <span className="font-mono text-[11px] text-[#3fd0c4]">
+                  K* = {formatK(autoK!)}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {autoKs.map((k) => (
+                  <span
+                    key={k}
+                    className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#11151e] border border-[#222836] text-[#c3cad6]"
+                  >
+                    {formatK(k)}
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#cfd5df] font-medium">Auto · adapts to image</span>
+                <span className="font-mono text-[11px] text-[#3fd0c4]">8 – 65,536</span>
+              </div>
+              <p className="text-[11px] text-[#8a909b]">
+                Stops automatically once the Fourier curve converges to sub-pixel accuracy.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
       {schedule.kind === 'preset' && (
         <div className="rounded-xl border border-[#1a202a] bg-[#07090d] p-3">
           <div className="flex items-center justify-between text-xs mb-2">
-            <span className="text-[#cfd5df] font-medium">Reference 11-round progression</span>
-            <span className="font-mono text-[11px] text-[#e0b34a]">1 → 65,536</span>
+            <span className="text-[#cfd5df] font-medium">Reference 1 → 65,536</span>
+            <span className="font-mono text-[11px] text-[#e0b34a]">{DEFAULT_KS.length} rounds</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {DEFAULT_KS.map((k) => (

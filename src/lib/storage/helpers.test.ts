@@ -4,6 +4,7 @@ import {
   computeExportDimensions,
   DEFAULT_APP_SETTINGS,
   formatTime,
+  getScheduleLabel,
   kToLogSlider,
   LOG_SLIDER_MAX,
   logSliderToK,
@@ -107,6 +108,7 @@ describe('export helpers', () => {
 
 describe('sanitizeSettings', () => {
   it('fills defaults for missing or malformed fields', () => {
+    expect(DEFAULT_APP_SETTINGS.schedule).toEqual({ kind: 'auto' })
     expect(sanitizeSettings(null)).toEqual(DEFAULT_APP_SETTINGS)
     const sanitized = sanitizeSettings({
       schedule: { kind: 'fixed', k: 999999 },
@@ -122,6 +124,32 @@ describe('sanitizeSettings', () => {
     expect(sanitized.roundSeconds).toBe(1)
     expect(sanitized.showGhost).toBe(false)
     expect(sanitized.sound).toBe(false)
+  })
+
+  it('loads legacy schedule kinds and safely migrates unknown kinds to auto', () => {
+    expect(sanitizeSettings({ schedule: { kind: 'preset' } }).schedule).toEqual({ kind: 'preset' })
+    expect(sanitizeSettings({ schedule: { kind: 'auto' } }).schedule).toEqual({ kind: 'auto' })
+    expect(sanitizeSettings({ schedule: { kind: 'custom', ks: [10, 2, 10] } }).schedule).toEqual({
+      kind: 'custom',
+      ks: [2, 10],
+    })
+    expect(sanitizeSettings({ schedule: { kind: 'unknown-legacy' } }).schedule).toEqual({
+      kind: 'auto',
+    })
+    expect(sanitizeSettings({ schedule: { kind: 'custom', ks: [] } }).schedule).toEqual({
+      kind: 'auto',
+    })
+  })
+})
+
+describe('getScheduleLabel', () => {
+  it('formats auto, reference, custom, and fixed labels', () => {
+    expect(getScheduleLabel({ kind: 'auto' })).toBe('Auto · adapts to image')
+    expect(getScheduleLabel({ kind: 'auto' }, [1, 2, 5, 8, 15, 30, 80, 128, 320, 1024])).toBe(
+      'Auto · 1 → 1,024 (10 rounds)',
+    )
+    expect(getScheduleLabel({ kind: 'preset' })).toBe('Reference 1 → 65,536 (11 rounds)')
+    expect(getScheduleLabel({ kind: 'fixed', k: 256 })).toBe('Fixed K = 256')
   })
 })
 

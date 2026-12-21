@@ -18,7 +18,7 @@ export const ACCEPTED_INPUT_ATTR = '.png,.jpg,.jpeg,.webp,.svg,image/png,image/j
 export const LOG_SLIDER_MAX = 1000
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  schedule: { kind: 'preset' },
+  schedule: { kind: 'auto' },
   trace: {
     mode: DEFAULT_TRACE_OPTIONS.mode,
     threshold: DEFAULT_TRACE_OPTIONS.threshold,
@@ -223,17 +223,19 @@ export function sanitizeSettings(raw: unknown): AppSettings {
   }
   const obj = raw as Record<string, unknown>
 
-  let schedule: HarmonicSchedule = { kind: 'preset' }
+  let schedule: HarmonicSchedule = { kind: 'auto' }
   const rawSched = obj.schedule as Record<string, unknown> | undefined
   if (rawSched && typeof rawSched === 'object') {
-    if (rawSched.kind === 'fixed' && typeof rawSched.k === 'number') {
+    if (rawSched.kind === 'auto') {
+      schedule = { kind: 'auto' }
+    } else if (rawSched.kind === 'fixed' && typeof rawSched.k === 'number') {
       schedule = { kind: 'fixed', k: clampK(rawSched.k) }
     } else if (rawSched.kind === 'custom' && Array.isArray(rawSched.ks)) {
       const validKs = rawSched.ks
         .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
         .map(clampK)
       const deduped = [...new Set(validKs)].sort((a, b) => a - b)
-      schedule = deduped.length > 0 ? { kind: 'custom', ks: deduped } : { kind: 'preset' }
+      schedule = deduped.length > 0 ? { kind: 'custom', ks: deduped } : { kind: 'auto' }
     } else if (rawSched.kind === 'preset') {
       schedule = { kind: 'preset' }
     }
@@ -271,9 +273,18 @@ export function sanitizeSettings(raw: unknown): AppSettings {
   }
 }
 
-export function getScheduleLabel(schedule: HarmonicSchedule): string {
+export function getScheduleLabel(schedule: HarmonicSchedule, autoKs?: number[] | null): string {
+  if (schedule.kind === 'auto') {
+    if (autoKs && autoKs.length > 0) {
+      const first = autoKs[0]
+      const last = autoKs[autoKs.length - 1]
+      const n = autoKs.length
+      return `Auto · ${formatK(first)} → ${formatK(last)} (${n} round${n === 1 ? '' : 's'})`
+    }
+    return 'Auto · adapts to image'
+  }
   if (schedule.kind === 'preset') {
-    return `1 → ${formatK(DEFAULT_KS[DEFAULT_KS.length - 1])} (${DEFAULT_KS.length} rounds)`
+    return `Reference 1 → ${formatK(DEFAULT_KS[DEFAULT_KS.length - 1])} (${DEFAULT_KS.length} rounds)`
   }
   if (schedule.kind === 'fixed') {
     return `Fixed K = ${formatK(schedule.k)}`

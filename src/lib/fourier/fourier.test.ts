@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { circlePath, fixturePath } from '../fixtures'
-import { DEFAULT_KS, type PointPath } from '../types'
-import { analyze, epicycles, evalAt, reconstruct, residualAt, samplePathAt } from './index'
+import { DEFAULT_KS, MAX_K, type PointPath, type Spectrum } from '../types'
+import { analyze, epicycles, evalAt, harmonicsNeeded, reconstruct, residualAt, samplePathAt } from './index'
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -283,6 +283,69 @@ describe('fourier engine', () => {
     const s = analyze(circlePath(64))
     expect(() => reconstruct(s, 4, 3)).toThrow(RangeError)
     expect(() => reconstruct(s, 4, 0)).toThrow(RangeError)
+  })
+
+  it('harmonicsNeeded returns small K on a circle, reasonable K on fixturePath(), and is monotonic in tolerance', () => {
+    // Analytic circle: only k=1 has energy -> clamped at lower bound 8
+    const circleSpec = analyze(circlePath(1024))
+    expect(harmonicsNeeded(circleSpec)).toBe(8)
+    expect(harmonicsNeeded(circleSpec, 1e-5)).toBeLessThanOrEqual(8)
+
+    // fixturePath(): sharp rose curve converges well below MAX_K
+    const path = fixturePath(65536)
+    const spec = analyze(path)
+    const kDefault = harmonicsNeeded(spec)
+    expect(kDefault).toBeGreaterThan(8)
+    expect(kDefault).toBeLessThan(4096)
+
+    // Verify exact tail RMS boundary condition at kDefault
+    const tailRmsAt = (s: Spectrum, k: number): number => {
+      let sum = 0
+      for (let h = k + 1; h <= s.maxK; h++) {
+        sum += 0.5 * (s.ax[h] ** 2 + s.bx[h] ** 2 + s.ay[h] ** 2 + s.by[h] ** 2)
+      }
+      return Math.sqrt(sum)
+    }
+    expect(tailRmsAt(spec, kDefault)).toBeLessThanOrEqual(5e-4)
+    expect(tailRmsAt(spec, kDefault - 1)).toBeGreaterThan(5e-4)
+
+    // Monotonic non-increasing in tolerance (tighter tolerance => >= harmonics)
+    const tolerances = [1e-1, 2e-2, 5e-3, 1e-3, 5e-4, 1e-4, 1e-5]
+    let prevK = 0
+    for (const tol of tolerances) {
+      const k = harmonicsNeeded(spec, tol)
+      expect(k).toBeGreaterThanOrEqual(prevK)
+      expect(k).toBeGreaterThanOrEqual(8)
+      expect(k).toBeLessThanOrEqual(MAX_K)
+      prevK = k
+    }
+
+    // Synthetic single harmonic at k = 42 with RMS contribution 0.1 / sqrt(2)
+    const len = 128
+    const synth: Spectrum = {
+      n: 256,
+      maxK: len - 1,
+      ax: new Float64Array(len),
+      bx: new Float64Array(len),
+      ay: new Float64Array(len),
+      by: new Float64Array(len),
+    }
+    synth.ax[42] = 0.1
+    expect(harmonicsNeeded(synth, 5e-4)).toBe(42)
+    expect(harmonicsNeeded(synth, 0.1)).toBe(8)
+
+    // Upper clamp at MAX_K when energy persists beyond MAX_K
+    const noisyMaxK = MAX_K + 64
+    const noisy: Spectrum = {
+      n: (noisyMaxK + 1) * 2,
+      maxK: noisyMaxK,
+      ax: new Float64Array(noisyMaxK + 1),
+      bx: new Float64Array(noisyMaxK + 1),
+      ay: new Float64Array(noisyMaxK + 1),
+      by: new Float64Array(noisyMaxK + 1),
+    }
+    noisy.ax[noisyMaxK] = 0.05
+    expect(harmonicsNeeded(noisy, 5e-4)).toBe(MAX_K)
   })
 
   const isCI = Boolean((globalThis as { process?: { env?: { CI?: string } } }).process?.env?.CI)

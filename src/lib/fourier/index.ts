@@ -1,9 +1,12 @@
 import type { Epicycle, PointPath, Spectrum } from '../types'
+import { MAX_K } from '../types'
 import { fft, fftTransform, ifft, isPowerOfTwo } from './fft'
 
 export { fft, ifft }
 
 const TWO_PI = Math.PI * 2
+const MIN_AUTO_K = 8
+const DEFAULT_HARMONICS_TOLERANCE = 5e-4
 
 /**
  * Compute the real Fourier spectrum of a closed 2D path.
@@ -251,4 +254,39 @@ export function residualAt(
     sum += a[h] * Math.cos(theta) + b[h] * Math.sin(theta)
   }
   return sum
+}
+
+/**
+ * Return the smallest harmonic count K whose tail RMS error,
+ *   sqrt(0.5 * Σ_{k > K} (ax[k]^2 + bx[k]^2 + ay[k]^2 + by[k]^2)),
+ * is <= `tolerance` (normalized path units), clamped to [8, MAX_K].
+ *
+ * Precomputes the suffix sum of tail mean-squared energy in a single O(maxK) pass.
+ */
+export function harmonicsNeeded(s: Spectrum, tolerance = DEFAULT_HARMONICS_TOLERANCE): number {
+  const tol = Number.isNaN(tolerance) ? DEFAULT_HARMONICS_TOLERANCE : Math.max(0, tolerance)
+  const { ax, bx, ay, by } = s
+  const maxK = Math.min(s.maxK, ax.length - 1, bx.length - 1, ay.length - 1, by.length - 1)
+  if (maxK <= 0) return MIN_AUTO_K
+
+  const tailSq = new Float64Array(maxK + 1)
+  for (let h = maxK; h >= 1; h--) {
+    const axh = ax[h]
+    const bxh = bx[h]
+    const ayh = ay[h]
+    const byh = by[h]
+    tailSq[h - 1] = tailSq[h] + 0.5 * (axh * axh + bxh * bxh + ayh * ayh + byh * byh)
+  }
+
+  const tolSq = tol * tol
+  const useSq = tolSq > 0 || tol === 0
+  let kFound = maxK
+  for (let k = 0; k <= maxK; k++) {
+    if (useSq ? tailSq[k] <= tolSq : Math.sqrt(tailSq[k]) <= tol) {
+      kFound = k
+      break
+    }
+  }
+
+  return Math.min(MAX_K, Math.max(MIN_AUTO_K, kFound))
 }
