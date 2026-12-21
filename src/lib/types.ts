@@ -34,7 +34,8 @@ export interface TraceOptions {
   invert: boolean
   /** Drop contours shorter than this many source px (after downscale). Default 12. */
   minLength: number
-  /** Longest side the image is downscaled to. Default 768. */
+  /** Longest side the image is downscaled to. Default 1600 on desktop;
+   *  callers should pass a lower value (recommended 1024) for touch/mobile devices. */
   maxSize: number
   /** Output samples, power of 2, must be > 2 * max K. Default 262144. */
   sampleCount: number
@@ -45,7 +46,7 @@ export const DEFAULT_TRACE_OPTIONS: TraceOptions = {
   threshold: 0.5,
   invert: false,
   minLength: 12,
-  maxSize: 768,
+  maxSize: 1600,
   sampleCount: 262144,
 }
 
@@ -60,6 +61,8 @@ export interface TraceResult {
   aspect: number
   /** Mode actually used (resolves 'auto'). */
   mode: Exclude<TraceMode, 'auto'>
+  /** True when the tracer automatically inverted a dark-background line-art image. */
+  autoInverted?: boolean
   contourCount: number
   /** Fraction of tour length that is connector jumps between contours. */
   connectorLengthRatio: number

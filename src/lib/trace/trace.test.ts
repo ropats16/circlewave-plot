@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_TRACE_OPTIONS, type PointPath, type TraceOptions } from '../types'
 import { cannyEdges } from './canny'
+import { buildGraphTour, buildSkeletonGraph } from './graph'
 import { trace } from './index'
 import { TraceError, traceGrayscale } from './pipeline'
 import { extractPolylines, type Polyline } from './polylines'
-import { resolveMode, rgbaToGrayscale } from './preprocess'
+import { resolveMode, rgbaToGrayscale, shouldAutoInvert } from './preprocess'
 import { computeContentBox, normalizePath, resampleClosedTour } from './resample'
 import { hollowSolidInteriors, zhangSuenThin } from './skeleton'
 import { removeSpecks, thresholdLineArt } from './threshold'
@@ -345,6 +346,218 @@ describe('trace synthetic bitmaps (acceptance)', () => {
     expect(invRes.contourCount).toBe(1)
     assertPathContract(invRes.path, 1024)
   })
+
+  it('auto-inverts light-on-dark line art without inverting dark silhouettes on white', () => {
+    const w = 160
+    const h = 160
+    const darkBg = createCanvas(w, h, 0)
+    drawCircleStroke(darkBg, w, h, 80, 80, 44, 3, 220)
+
+    expect(shouldAutoInvert(darkBg, w, h)).toBe(true)
+    const autoRes = traceGrayscale(darkBg, w, h, opts({ mode: 'auto', invert: false, sampleCount: 1024 }))
+    expect(autoRes.autoInverted).toBe(true)
+    expect(autoRes.mode).toBe('lineart')
+    expect(autoRes.contourCount).toBe(1)
+    expect(autoRes.connectorLengthRatio).toBe(0)
+    assertPathContract(autoRes.path, 1024)
+
+    // Explicit invert=true works and reports autoInverted=false
+    const explicitRes = traceGrayscale(darkBg, w, h, opts({ mode: 'auto', invert: true, sampleCount: 1024 }))
+    expect(explicitRes.autoInverted).toBe(false)
+    expect(explicitRes.contourCount).toBe(1)
+
+    // Large black silhouette on white border must NOT auto-invert
+    const lightBg = createCanvas(w, h, 255)
+    drawFilledRect(lightBg, w, h, 20, 20, 140, 140, 0)
+    expect(shouldAutoInvert(lightBg, w, h)).toBe(false)
+  })
+
+  it('drops border-frame rectangles and periodic grid specks while preserving interior art', () => {
+    const w = 200
+    const h = 200
+    const img = createCanvas(w, h, 0)
+    // 2px border frame rectangle hugging image edges
+    drawFilledRect(img, w, h, 1, 1, w - 2, 2, 200)
+    drawFilledRect(img, w, h, 1, h - 3, w - 2, h - 2, 200)
+    drawFilledRect(img, w, h, 1, 1, 2, h - 2, 200)
+    drawFilledRect(img, w, h, w - 3, 1, w - 2, h - 2, 200)
+    // Periodic 2x2 grid dots
+    for (let y = 16; y < h - 16; y += 24) {
+      for (let x = 16; x < w - 16; x += 24) {
+        drawFilledRect(img, w, h, x, y, x + 1, y + 1, 160)
+      }
+    }
+    // Real interior artwork
+    drawCircleStroke(img, w, h, 100, 100, 40, 3, 220)
+
+    const res = traceGrayscale(img, w, h, opts({ mode: 'auto', sampleCount: 2048 }))
+    expect(res.autoInverted).toBe(true)
+    expect(res.contourCount).toBe(1)
+    expect(res.connectorLengthRatio).toBe(0)
+    // Content box must tightly crop to the interior circle (~60..140), NOT the 1..198 border frame
+    expect(res.box.minX).toBeGreaterThan(45)
+    expect(res.box.maxX).toBeLessThan(155)
+    expect(res.box.minY).toBeGreaterThan(45)
+    expect(res.box.maxY).toBeLessThan(155)
+    assertPathContract(res.path, 2048)
+  })
+
+  it('keeps dense parallel thin strokes distinct without hollowing them into blobs', () => {
+    const w = 256
+    const h = 256
+    const img = createCanvas(w, h, 255)
+    for (let k = 0; k < 4; k++) {
+      const y = 90 + k * 14
+      drawThickSegment(img, w, h, 40, y, 216, y, 4, 0)
+    }
+
+    const { mask } = thresholdLineArt(img, w, h, 0.5, false)
+    const hollowed = hollowSolidInteriors(mask, w, h)
+    // Thin strokes should be completely untouched by hollowSolidInteriors
+    expect(hollowed).toEqual(mask)
+
+    const res = traceGrayscale(img, w, h, opts({ mode: 'lineart', sampleCount: 2048 }))
+    expect(res.contourCount).toBe(4)
+    expect(res.connectorLengthRatio).toBeLessThan(0.15)
+    assertPathContract(res.path, 2048)
+  })
+})
+
+describe('graph-walk tour (Y junction, figure-8, two components)', () => {
+  it('Y junction -> single closed walk retracing along ink with zero connector jumps', () => {
+    const w = 160
+    const h = 160
+    const img = createCanvas(w, h, 255)
+    const cx = 80
+    const cy = 80
+    const tips: Array<[number, number]> = [
+      [80, 24],
+      [32, 128],
+      [128, 128],
+    ]
+    for (const [tx, ty] of tips) {
+      drawThickSegment(img, w, h, cx, cy, tx, ty, 3, 0)
+    }
+
+    const { mask } = thresholdLineArt(img, w, h, 0.5, false)
+    const skel = zhangSuenThin(mask, w, h)
+    const graph = buildSkeletonGraph(skel, w, h, { minLength: 10 })
+    expect(graph.componentCount).toBe(1)
+
+    const tour = buildGraphTour(graph)
+    expect(tour.connectorLength).toBe(0)
+    expect(tour.connectorLengthRatio).toBe(0)
+    expect(tour.n).toBeGreaterThan(6)
+
+    // Verify no consecutive step in the closed walk makes a straight jump across empty space
+    let maxStep = 0
+    for (let i = 0; i < tour.n; i++) {
+      const j = (i + 1) % tour.n
+      const dx = tour.points[2 * j] - tour.points[2 * i]
+      const dy = tour.points[2 * j + 1] - tour.points[2 * i + 1]
+      const step = Math.hypot(dx, dy)
+      if (step > maxStep) maxStep = step
+      // Midpoint of every walk segment must lie close to one of the 3 ink rays
+      const mx = (tour.points[2 * i] + tour.points[2 * j]) * 0.5
+      const my = (tour.points[2 * i + 1] + tour.points[2 * j + 1]) * 0.5
+      let minRayDist = Infinity
+      for (const [tx, ty] of tips) {
+        const vx = tx - cx
+        const vy = ty - cy
+        const t = Math.max(0, Math.min(1, ((mx - cx) * vx + (my - cy) * vy) / (vx * vx + vy * vy)))
+        const d = Math.hypot(mx - (cx + t * vx), my - (cy + t * vy))
+        if (d < minRayDist) minRayDist = d
+      }
+      expect(minRayDist).toBeLessThan(4)
+    }
+    expect(maxStep).toBeGreaterThan(0)
+
+    // Verify all 3 tips are visited by the walk
+    for (const [tx, ty] of tips) {
+      let best = Infinity
+      for (let i = 0; i < tour.n; i++) {
+        const d = Math.hypot(tour.points[2 * i] - tx, tour.points[2 * i + 1] - ty)
+        if (d < best) best = d
+      }
+      expect(best).toBeLessThan(5)
+    }
+  })
+
+  it('figure-8 -> single Eulerian circuit covering both loops without unnecessary retracing', () => {
+    const w = 200
+    const h = 140
+    const img = createCanvas(w, h, 255)
+    // Two tangent circles meeting cleanly at (100, 70)
+    drawCircleStroke(img, w, h, 70, 70, 30, 3, 0)
+    drawCircleStroke(img, w, h, 130, 70, 30, 3, 0)
+
+    const { mask } = thresholdLineArt(img, w, h, 0.5, false)
+    const skel = zhangSuenThin(mask, w, h)
+    const graph = buildSkeletonGraph(skel, w, h, { minLength: 10 })
+    expect(graph.componentCount).toBe(1)
+
+    const totalGraphInk = graph.edges.reduce((acc, e) => acc + e.length, 0)
+    const tour = buildGraphTour(graph)
+    expect(tour.connectorLength).toBe(0)
+    expect(tour.connectorLengthRatio).toBe(0)
+    // Eulerian circuit traverses both loops ~once (no 2x full-graph doubling)
+    expect(tour.contourLength).toBeLessThan(totalGraphInk * 1.15)
+    expect(tour.contourLength).toBeGreaterThan(totalGraphInk * 0.99)
+
+    // Visits both leftmost point of left loop (40, 70) and rightmost point of right loop (160, 70)
+    const distToTour = (px: number, py: number): number => {
+      let best = Infinity
+      for (let i = 0; i < tour.n; i++) {
+        const j = (i + 1) % tour.n
+        const ax = tour.points[2 * i]
+        const ay = tour.points[2 * i + 1]
+        const bx = tour.points[2 * j]
+        const by = tour.points[2 * j + 1]
+        const vx = bx - ax
+        const vy = by - ay
+        const lenSq = vx * vx + vy * vy
+        const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq)) : 0
+        const d = Math.hypot(px - (ax + t * vx), py - (ay + t * vy))
+        if (d < best) best = d
+      }
+      return best
+    }
+    expect(distToTour(40, 70)).toBeLessThan(2)
+    expect(distToTour(160, 70)).toBeLessThan(2)
+  })
+
+  it('two components -> joined by shortest MST bridge traversed out and back', () => {
+    const w = 220
+    const h = 120
+    const img = createCanvas(w, h, 255)
+    // Two vertical strokes separated by a 40px horizontal gap (x=80 and x=120)
+    drawThickSegment(img, w, h, 80, 20, 80, 100, 3, 0)
+    drawThickSegment(img, w, h, 120, 20, 120, 100, 3, 0)
+
+    const { mask } = thresholdLineArt(img, w, h, 0.5, false)
+    const skel = zhangSuenThin(mask, w, h)
+    const graph = buildSkeletonGraph(skel, w, h, { minLength: 10 })
+    expect(graph.componentCount).toBe(2)
+
+    const tour = buildGraphTour(graph)
+    // Bridge length out + back = 2 * 40 = ~80px
+    expect(tour.connectorLength).toBeGreaterThan(74)
+    expect(tour.connectorLength).toBeLessThan(86)
+    // Retracing along both 80px strokes counts as ink (~2 * 2 * 80 = 320px), not connectors
+    expect(tour.contourLength).toBeGreaterThan(290)
+    expect(tour.connectorLengthRatio).toBeLessThan(0.25)
+
+    // Both components must be visited in one closed tour
+    let minX = Infinity
+    let maxX = -Infinity
+    for (let i = 0; i < tour.n; i++) {
+      const x = tour.points[2 * i]
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+    }
+    expect(minX).toBeLessThan(83)
+    expect(maxX).toBeGreaterThan(117)
+  })
 })
 
 describe('tour optimizer, resample, normalize, and helpers', () => {
@@ -461,6 +674,34 @@ describe('performance & Worker wrapper (AbortSignal / progress)', () => {
     drawThickSegment(img, w, h, 384, 340, 384, 440, 5, 0)
     drawThickSegment(img, w, h, 300, 500, 468, 500, 6, 0)
     drawFilledRect(img, w, h, 240, 120, 528, 175, 0)
+
+    const t0 = performance.now()
+    const res = traceGrayscale(img, w, h, {
+      ...DEFAULT_TRACE_OPTIONS,
+      mode: 'auto',
+      sampleCount: 262144,
+    })
+    const elapsedMs = performance.now() - t0
+
+    expect(elapsedMs).toBeLessThan(1500)
+    expect(res.mode).toBe('lineart')
+    expect(res.contourCount).toBeGreaterThanOrEqual(5)
+    assertPathContract(res.path, 262144)
+  })
+
+  it('traces a 1600x1600 line-art drawing with 262,144 samples in well under 1.5s', () => {
+    expect(DEFAULT_TRACE_OPTIONS.maxSize).toBe(1600)
+
+    const w = 1600
+    const h = 1600
+    const img = createCanvas(w, h, 255)
+    // Complex multi-contour drawing at default desktop 1600px resolution
+    drawCircleStroke(img, w, h, 800, 800, 540, 8, 0)
+    drawCircleStroke(img, w, h, 600, 660, 80, 6, 0)
+    drawCircleStroke(img, w, h, 1000, 660, 80, 6, 0)
+    drawThickSegment(img, w, h, 800, 700, 800, 920, 6, 0)
+    drawThickSegment(img, w, h, 620, 1040, 980, 1040, 8, 0)
+    drawFilledRect(img, w, h, 500, 240, 1100, 360, 0)
 
     const t0 = performance.now()
     const res = traceGrayscale(img, w, h, {

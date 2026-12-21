@@ -40,7 +40,7 @@ async function handleTrace(req: TraceWorkerRequest): Promise<void> {
     postProgress(id, 0.05, 'decode')
     bitmap = await decodeWithOrientation(image)
 
-    const maxSize = Math.max(16, Math.round(options.maxSize || 768))
+    const maxSize = Math.max(16, Math.round(options.maxSize || 1600))
     const srcW = bitmap.width
     const srcH = bitmap.height
     if (srcW <= 0 || srcH <= 0) {
@@ -99,6 +99,7 @@ async function handleTrace(req: TraceWorkerRequest): Promise<void> {
       ghost,
       aspect: pure.aspect,
       mode: pure.mode,
+      autoInverted: pure.autoInverted,
       contourCount: pure.contourCount,
       connectorLengthRatio: pure.connectorLengthRatio,
       warnings: pure.warnings,

@@ -256,3 +256,83 @@ export function resolveMode(
 
   return 'photo'
 }
+
+/**
+ * Detect light-lines-on-dark-background images (e.g. gold/white line art on black)
+ * so auto mode can invert them without inverting large dark silhouettes on white.
+ */
+export function shouldAutoInvert(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  stats?: ImageStats,
+): boolean {
+  const n = width * height
+  if (n === 0 || gray.length !== n) return false
+
+  const st = stats ?? analyzeImage(gray)
+  if (st.dynamicRange < 40) return false
+  if (st.nearWhiteFrac >= 0.25) return false
+
+  // Majority of image must be dark background (<= 55)
+  let darkPixels = 0
+  for (let i = 0; i <= 55; i++) darkPixels += st.histogram[i]
+  const darkFrac = darkPixels / n
+  if (darkFrac < 0.55) return false
+
+  // Sample outer border band (4% inset) to distinguish dark-background line art
+  // from a large dark solid silhouette on a light canvas.
+  const minDim = Math.min(width, height)
+  const band = Math.max(2, Math.min(24, Math.round(minDim * 0.04)))
+  let borderTotal = 0
+  let borderDark = 0
+  const stride = Math.max(1, Math.floor(minDim / 256))
+
+  for (let y = 0; y < height; y += stride) {
+    const row = y * width
+    const inYBand = y < band || y >= height - band
+    if (inYBand) {
+      for (let x = 0; x < width; x += stride) {
+        borderTotal++
+        if (gray[row + x] <= 60) borderDark++
+      }
+    } else {
+      for (let x = 0; x < band && x < width; x += stride) {
+        borderTotal++
+        if (gray[row + x] <= 60) borderDark++
+      }
+      for (let x = Math.max(band, width - band); x < width; x += stride) {
+        borderTotal++
+        if (gray[row + x] <= 60) borderDark++
+      }
+    }
+  }
+  if (borderTotal === 0 || borderDark / borderTotal < 0.65) return false
+
+  // Verify the brighter minority forms clean foreground above Otsu threshold
+  const t = st.otsuThreshold
+  let bgSum = 0
+  let bgCnt = 0
+  let fgSum = 0
+  let fgCnt = 0
+  for (let i = 0; i < 256; i++) {
+    const c = st.histogram[i]
+    if (c === 0) continue
+    if (i <= t) {
+      bgSum += i * c
+      bgCnt += c
+    } else {
+      fgSum += i * c
+      fgCnt += c
+    }
+  }
+  if (bgCnt === 0 || fgCnt === 0) return false
+  const fgFrac = fgCnt / n
+  if (fgFrac < 0.0005 || fgFrac > 0.45) return false
+  const meanBg = bgSum / bgCnt
+  const meanFg = fgSum / fgCnt
+  if (meanFg - meanBg < 55) return false
+
+  // Only auto-invert when the inverted image actually classifies as lineart
+  return resolveMode('auto', gray, true) === 'lineart'
+}
