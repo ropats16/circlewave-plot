@@ -339,6 +339,13 @@ export function createRenderer(scene: Scene): Renderer {
     return true
   }
 
+  function parseHexColor(hex: string): [number, number, number] {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+    if (!m) return [154, 154, 154]
+    const v = parseInt(m[1], 16)
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
+  }
+
   function ensureTintedGhost(): OffscreenSurface | null {
     if (tintedGhostBuilt) return tintedGhostSurface
     tintedGhostBuilt = true
@@ -355,13 +362,28 @@ export function createRenderer(scene: Scene): Renderer {
       return null
     }
 
+    // Convert luminance -> alpha so lines render as faint theme-colored strokes on
+    // the dark background (like the reference), whatever the source background.
     gCtx.drawImage(ghost, 0, 0, w, h)
-    gCtx.globalCompositeOperation = 'multiply'
-    gCtx.fillStyle = scene.theme.ghost
-    gCtx.fillRect(0, 0, w, h)
-    gCtx.globalCompositeOperation = 'destination-in'
-    gCtx.drawImage(ghost, 0, 0, w, h)
-    gCtx.globalCompositeOperation = 'source-over'
+    try {
+      const img = gCtx.getImageData(0, 0, w, h)
+      const d = img.data
+      let sum = 0
+      for (let i = 0; i < d.length; i += 4) sum += d[i]
+      const darkLines = sum / (d.length / 4) > 127 // light background => dark lines
+      const [tr, tg, tb] = parseHexColor(scene.theme.ghost)
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = d[i] / 255
+        const a = darkLines ? 1 - lum : lum
+        d[i] = tr
+        d[i + 1] = tg
+        d[i + 2] = tb
+        d[i + 3] = Math.round(255 * Math.min(1, Math.max(0, (a - 0.08) / 0.92)))
+      }
+      gCtx.putImageData(img, 0, 0)
+    } catch {
+      // getImageData unavailable (mock ctx): keep plain ghost
+    }
 
     tintedGhostSurface = surf
     return tintedGhostSurface
