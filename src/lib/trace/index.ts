@@ -1,5 +1,6 @@
 import type { TraceFn, TraceOptions, TraceResult } from '../types'
 import { TraceError } from './pipeline'
+import { traceSvgVector } from './vector'
 import type { TraceWorkerRequest, TraceWorkerResponse } from './worker'
 
 export { TraceError } from './pipeline'
@@ -10,16 +11,33 @@ function createAbortError(): DOMException {
   return new DOMException('Trace aborted', 'AbortError')
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError'
+}
+
 /**
  * Trace an uploaded image Blob into a single normalized closed PointPath
- * plus a content-cropped grayscale ghost ImageBitmap, running off the UI
- * thread inside a module Web Worker.
+ * plus a content-cropped grayscale ghost ImageBitmap. SVGs are sampled
+ * directly as vector geometry on the main thread, falling back to raster
+ * tracing in a module Web Worker if no vector geometry is found or parsing fails.
  */
 export const trace: TraceFn = async (image, options, signal, onProgress) => {
-  // Workers can't decode SVG via createImageBitmap; rasterize on main thread.
-  const source = (await isSvg(image)) ? await rasterizeSvg(image, options.maxSize) : image
   if (signal?.aborted) throw createAbortError()
-  return traceInWorker(source, options, signal, onProgress)
+
+  if (await isSvg(image)) {
+    if (signal?.aborted) throw createAbortError()
+    try {
+      return await traceSvgVector(image, options, signal, onProgress)
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) throw createAbortError()
+      // Fall back to rasterize-and-trace when SVG has no vector geometry or fails
+    }
+    const source = await rasterizeSvg(image, options.maxSize)
+    if (signal?.aborted) throw createAbortError()
+    return traceInWorker(source, options, signal, onProgress)
+  }
+
+  return traceInWorker(image, options, signal, onProgress)
 }
 
 async function isSvg(blob: Blob): Promise<boolean> {
