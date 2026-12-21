@@ -1850,6 +1850,8 @@ export async function traceSvgVector(
   host.setAttribute('aria-hidden', 'true')
   host.style.cssText =
     'position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none;z-index:-1;'
+  // Mount inside a closed shadow root: uploaded <style> rules can't reach the app document.
+  const mount: ShadowRoot = host.attachShadow({ mode: 'closed' })
 
   let svgWidth = TARGET_LONGEST_SIDE
   let svgHeight = TARGET_LONGEST_SIDE
@@ -1877,14 +1879,14 @@ export async function traceSvgVector(
       svg.style.width = `${svgWidth}px`
       svg.style.height = `${svgHeight}px`
       svg.style.display = 'block'
-      host.appendChild(svg)
+      mount.appendChild(svg)
       document.body.appendChild(host)
     } else {
       // No viewBox and no explicit dimensions: mount first to measure getBBox()
       svg.setAttribute('width', String(TARGET_LONGEST_SIDE))
       svg.setAttribute('height', String(TARGET_LONGEST_SIDE))
       svg.style.display = 'block'
-      host.appendChild(svg)
+      mount.appendChild(svg)
       document.body.appendChild(host)
 
       const bb = svg.getBBox()
@@ -1921,7 +1923,10 @@ export async function traceSvgVector(
 
     for (let i = 0; i < geomEls.length; i++) {
       if ((i & 15) === 0) checkAborted(signal)
-      if (remainingBudget < 4) break
+      if (remainingBudget < 4) {
+        // Never silently drop geometry: let the caller fall back to raster tracing.
+        throw new Error('SVG too complex for vector sampling')
+      }
 
       const el = geomEls[i] as SVGGeometryElement
       if (typeof el.getTotalLength !== 'function' || typeof el.getPointAtLength !== 'function') {

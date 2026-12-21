@@ -310,6 +310,11 @@ export default function App() {
               onDropFile={(f) => void handleIngestFile(f)}
               onSelectSample={(s) => void handleSelectSample(s)}
               onRetry={pipeline.retry}
+              onCleanup={
+                settings.trace.threshold < 0.9
+                  ? () => updateTraceSettings({ threshold: Math.min(0.95, Math.round((settings.trace.threshold + 0.15) * 100) / 100) })
+                  : null
+              }
               loadingSampleId={loadingSampleId}
             />
 

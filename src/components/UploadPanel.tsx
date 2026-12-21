@@ -62,8 +62,10 @@ function ThumbnailItem({
         }}
         aria-label={`Delete ${image.name}`}
         title={`Remove ${image.name}`}
-        className="absolute top-1 right-1 w-7 h-7 rounded-md bg-black/80 before:absolute before:-inset-2 before:content-[''] text-[#9aa1ad] hover:text-white hover:bg-[#b91c1c] transition flex items-center justify-center cursor-pointer"
+        className="group/del absolute top-0 right-0 w-11 h-11 flex items-start justify-end p-1 text-[#9aa1ad] hover:text-white cursor-pointer"
       >
+        {/* 44px hit area (inside the card, so overflow can't clip it); 28px visual chip */}
+        <span className="w-7 h-7 rounded-md bg-black/80 group-hover/del:bg-[#b91c1c] transition flex items-center justify-center">
         <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <path
             d="M6 6l8 8m0-8-8 8"
@@ -72,6 +74,7 @@ function ThumbnailItem({
             strokeLinecap="round"
           />
         </svg>
+        </span>
       </button>
     </div>
   )
