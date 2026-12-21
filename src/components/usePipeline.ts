@@ -446,19 +446,37 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     }
   }, [])
 
+  // Safari/iOS only allow audio started inside a user gesture: create/resume
+  // the AudioContext synchronously from play/toggle handlers.
+  const unlockAudio = useCallback(() => {
+    if (typeof window === 'undefined') return
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return
+    try {
+      if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx()
+      if (audioCtxRef.current.state === 'suspended') void audioCtxRef.current.resume()
+    } catch {
+      // best-effort
+    }
+  }, [])
+
   const play = useCallback(() => {
+    unlockAudio()
     if (currentTimeRef.current >= duration) {
       currentTimeRef.current = 0
       setCurrentTime(0)
     }
     setIsPlaying(true)
-  }, [duration])
+  }, [duration, unlockAudio])
 
   const pause = useCallback(() => {
     setIsPlaying(false)
   }, [])
 
   const togglePlay = useCallback(() => {
+    unlockAudio()
     setIsPlaying((prev) => {
       if (!prev && currentTimeRef.current >= duration) {
         currentTimeRef.current = 0
@@ -466,7 +484,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
       }
       return !prev
     })
-  }, [duration])
+  }, [duration, unlockAudio])
 
   const restart = useCallback(() => {
     currentTimeRef.current = 0

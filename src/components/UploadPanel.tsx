@@ -62,7 +62,7 @@ function ThumbnailItem({
         }}
         aria-label={`Delete ${image.name}`}
         title={`Remove ${image.name}`}
-        className="absolute top-1 right-1 w-7 h-7 rounded-md bg-black/80 text-[#9aa1ad] hover:text-white hover:bg-[#b91c1c] transition flex items-center justify-center cursor-pointer"
+        className="absolute top-1 right-1 w-7 h-7 rounded-md bg-black/80 before:absolute before:-inset-2 before:content-[''] text-[#9aa1ad] hover:text-white hover:bg-[#b91c1c] transition flex items-center justify-center cursor-pointer"
       >
         <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <path
@@ -185,7 +185,7 @@ export function UploadPanel({
             <button
               type="button"
               onClick={onClearAll}
-              className="min-h-[36px] px-2 text-[11px] text-[#8a909b] hover:text-red-300 transition cursor-pointer"
+              className="min-h-[44px] px-3 text-[11px] text-[#8a909b] hover:text-red-300 transition cursor-pointer"
             >
               Clear all
             </button>

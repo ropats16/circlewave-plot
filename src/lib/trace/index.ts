@@ -87,6 +87,11 @@ const traceInWorker = (
   if (signal?.aborted) {
     return Promise.reject(createAbortError())
   }
+  if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') {
+    return Promise.reject(
+      new Error('This browser is too old to trace images (needs OffscreenCanvas). Please update to Safari 16.4+ or a current Chrome/Firefox.'),
+    )
+  }
 
   return new Promise<TraceResult>((resolve, reject) => {
     const id = nextRequestId++

@@ -125,7 +125,13 @@ export default function App() {
 
   const handleDeleteImage = useCallback(
     async (id: string) => {
-      await deleteImage(id)
+      setUploadError(null)
+      try {
+        await deleteImage(id)
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Could not delete image.')
+        return
+      }
       const updated = await listImages()
       setRecentImages(updated)
       setActiveImageId((prev) => {
@@ -137,7 +143,13 @@ export default function App() {
   )
 
   const handleClearAll = useCallback(async () => {
-    await clearImages()
+    try {
+      await clearImages()
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not clear images.')
+      setRecentImages(await listImages())
+      return
+    }
     setRecentImages([])
     setActiveImageId(null)
     setUploadError(null)
@@ -384,6 +396,7 @@ export default function App() {
                 aspect={settings.aspect}
                 timeline={pipeline.timeline}
                 defaultSound={settings.sound}
+                ready={pipeline.status === 'ready'}
               />
             </AccordionSection>
           </aside>

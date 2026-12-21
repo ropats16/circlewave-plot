@@ -207,6 +207,8 @@ export interface ExportResult {
   extension: 'mp4' | 'webm'
   /** 'webcodecs' = deterministic offline; 'mediarecorder' = real-time fallback. */
   method: 'webcodecs' | 'mediarecorder'
+  /** False when audio was requested but the browser couldn't encode it. */
+  hasAudio: boolean
 }
 
 // exportVideo(scene, settings, signal?, onProgress?): Promise<ExportResult>

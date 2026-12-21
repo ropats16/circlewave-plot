@@ -755,6 +755,9 @@ describe('performance & Worker wrapper (AbortSignal / progress)', () => {
     }
 
     globalThis.Worker = MockWorker as unknown as typeof Worker
+    const g = globalThis as { OffscreenCanvas?: unknown }
+    const origOffscreen = g.OffscreenCanvas
+    g.OffscreenCanvas ??= class {}
     try {
       const ac = new AbortController()
       const stages: string[] = []
@@ -777,6 +780,7 @@ describe('performance & Worker wrapper (AbortSignal / progress)', () => {
       expect((caught as DOMException).name).toBe('AbortError')
     } finally {
       globalThis.Worker = origWorker
+      g.OffscreenCanvas = origOffscreen
     }
   })
 })
