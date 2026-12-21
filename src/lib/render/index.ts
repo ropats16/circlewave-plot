@@ -75,7 +75,8 @@ function appendTraceSegments(
 
   traceCtx.save()
   traceCtx.strokeStyle = strokeStyle
-  traceCtx.lineWidth = Math.max(1.2, layout.unit * 0.0022)
+  const coreW = traceLineWidth(layout.unit)
+  traceCtx.lineWidth = coreW
   traceCtx.lineCap = 'round'
   traceCtx.lineJoin = 'round'
 
@@ -98,9 +99,21 @@ function appendTraceSegments(
   }
 
   if (hasPoint) {
+    // Glow: wide, faint underlay baked into the cached surface (no per-frame cost),
+    // then the crisp core — matches the reference's luminous gold line.
+    traceCtx.globalAlpha = 0.07
+    traceCtx.lineWidth = coreW * 2.4
+    traceCtx.stroke()
+    traceCtx.globalAlpha = 1
+    traceCtx.lineWidth = coreW
     traceCtx.stroke()
   }
   traceCtx.restore()
+}
+
+/** Trace core stroke width in px for a canvas whose short side is `unit`. */
+export function traceLineWidth(unit: number): number {
+  return Math.max(1.2, unit * 0.0021)
 }
 
 function drawChain(
@@ -584,7 +597,7 @@ export function createRenderer(scene: Scene): Renderer {
           )
           ctx.save()
           ctx.strokeStyle = scene.theme.trace
-          ctx.lineWidth = Math.max(1.2, layout.unit * 0.0022)
+          ctx.lineWidth = traceLineWidth(layout.unit)
           ctx.lineCap = 'round'
           ctx.beginPath()
           ctx.moveTo(lastSampleScreen.x, lastSampleScreen.y)
