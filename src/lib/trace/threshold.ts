@@ -23,7 +23,7 @@ function flattenUnevenBackground(
   const minDim = Math.min(width, height)
   if (minDim < 64) return gray
 
-  const blockSize = Math.max(16, Math.min(48, Math.round(minDim / 12)))
+  const blockSize = Math.max(16, Math.min(80, Math.round(minDim / 16)))
   const bxCount = Math.ceil(width / blockSize)
   const byCount = Math.ceil(height / blockSize)
   if (bxCount < 3 || byCount < 3) return gray

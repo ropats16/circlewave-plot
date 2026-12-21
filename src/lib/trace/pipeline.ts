@@ -1,7 +1,7 @@
 import type { PointPath, TraceMode, TraceOptions, TraceWarning } from '../types'
 import { cannyEdges } from './canny'
-import { extractPolylines } from './polylines'
-import { analyzeImage, resolveMode } from './preprocess'
+import { buildGraphTour, buildSkeletonGraph } from './graph'
+import { analyzeImage, resolveMode, shouldAutoInvert } from './preprocess'
 import {
   computeContentBox,
   normalizePath,
@@ -10,13 +10,13 @@ import {
 } from './resample'
 import { hollowSolidInteriors, zhangSuenThin } from './skeleton'
 import { removeSpecks, thresholdLineArt } from './threshold'
-import { buildClosedTour } from './tour'
 
 export interface PureTraceResult {
   path: PointPath
   box: ContentBox
   aspect: number
   mode: Exclude<TraceMode, 'auto'>
+  autoInverted: boolean
   contourCount: number
   connectorLengthRatio: number
   warnings: TraceWarning[]
@@ -59,7 +59,12 @@ export function traceGrayscale(
 
   report(0.15, 'preprocess')
   const stats = analyzeImage(gray)
-  const resolvedMode = resolveMode(options.mode, gray, options.invert)
+  const autoInverted =
+    !options.invert &&
+    options.mode === 'auto' &&
+    shouldAutoInvert(gray, width, height, stats)
+  const effectiveInvert = options.invert || autoInverted
+  const resolvedMode = resolveMode(options.mode, gray, effectiveInvert)
 
   const warnings: TraceWarning[] = []
   if (stats.lowContrast) {
@@ -72,7 +77,7 @@ export function traceGrayscale(
   let skeleton: Uint8Array
 
   if (resolvedMode === 'lineart') {
-    const { mask } = thresholdLineArt(gray, width, height, threshold, options.invert)
+    const { mask } = thresholdLineArt(gray, width, height, threshold, effectiveInvert)
     const speckStats = removeSpecks(mask, width, height, minSpeckArea)
     removedSpecks = speckStats.removedCount
 
@@ -94,16 +99,11 @@ export function traceGrayscale(
   }
 
   report(0.65, 'polylines')
-  const { polylines, rawCount, droppedCount } = extractPolylines(
-    skeleton,
-    width,
-    height,
-    minLength,
-  )
+  const graph = buildSkeletonGraph(skeleton, width, height, { minLength })
 
-  if (polylines.length === 0) {
+  if (graph.edges.length === 0) {
     const emptyWarnings: TraceWarning[] = ['empty', ...warnings]
-    if (removedSpecks > 50 || droppedCount > 50) {
+    if (removedSpecks > 50 || graph.droppedComponents > 50) {
       emptyWarnings.push('very-noisy')
     }
     throw new TraceError(
@@ -115,7 +115,7 @@ export function traceGrayscale(
   }
 
   report(0.8, 'tour')
-  const tour = buildClosedTour(polylines, { timeBudgetMs: 300 })
+  const tour = buildGraphTour(graph)
 
   report(0.92, 'resample')
   const box = computeContentBox(tour.points, width, height)
@@ -124,16 +124,17 @@ export function traceGrayscale(
 
   // Diagnostic warnings
   const skelDensity = skelPixels / (width * height)
+  const totalDropped = removedSpecks + graph.droppedComponents
   if (
-    (removedSpecks > 80 && removedSpecks > polylines.length * 3) ||
-    rawCount > 250 ||
+    (totalDropped > 120 && totalDropped > graph.componentCount * 4) ||
+    graph.componentCount > 250 ||
     skelDensity > 0.25
   ) {
     warnings.push('very-noisy')
   }
   if (
     tour.connectorLengthRatio > 0.35 ||
-    (polylines.length > 40 && tour.connectorLengthRatio > 0.22)
+    (graph.componentCount > 40 && tour.connectorLengthRatio > 0.22)
   ) {
     warnings.push('many-jumps')
   }
@@ -143,7 +144,8 @@ export function traceGrayscale(
     box,
     aspect,
     mode: resolvedMode,
-    contourCount: polylines.length,
+    autoInverted,
+    contourCount: graph.componentCount,
     connectorLengthRatio: tour.connectorLengthRatio,
     warnings,
   }

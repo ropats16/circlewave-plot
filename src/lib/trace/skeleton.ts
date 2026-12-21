@@ -140,10 +140,10 @@ export function chamferDistance(
 }
 
 /**
- * Hollow out deep solid filled regions (e.g. filled squares, circles, solid
- * silhouettes) into a 2px boundary shell so skeletonization traces their
- * outline instead of collapsing them to a point, while leaving strokes up to
- * ~2*R px thick untouched so they skeletonize to a single 1px centerline.
+ * Hollow out truly large solid filled regions (e.g. filled squares, circles,
+ * solid silhouettes) into a 2px boundary shell so skeletonization traces their
+ * outline instead of collapsing them to a point, while leaving thin and medium
+ * strokes untouched so parallel lines never merge into hollowed blobs.
  */
 export function hollowSolidInteriors(
   mask: Uint8Array,
@@ -156,8 +156,13 @@ export function hollowSolidInteriors(
   if (n === 0) return out
 
   const minDim = Math.min(width, height)
+  // Thickness threshold relative to image size: strokes up to ~2*radius px thick
+  // skeletonize directly to a 1px centerline without hollowing.
   const radius =
-    radiusOverride ?? Math.max(6, Math.min(12, Math.round(minDim * 0.018)))
+    radiusOverride ?? Math.max(6, Math.round(minDim * 0.022))
+  // Area threshold relative to image size: only hollow genuinely large solid cores.
+  const minCoreArea =
+    radiusOverride !== undefined ? 9 : Math.max(16, Math.round(n * 0.0015))
 
   const dt = chamferDistance(mask, width, height, 1, true)
   const core = new Uint8Array(n)
@@ -168,10 +173,10 @@ export function hollowSolidInteriors(
       coreCount++
     }
   }
-  if (coreCount < 9) return out
+  if (coreCount < minCoreArea) return out
 
-  // Drop tiny cores (such as the center of a thick-stroke X-junction).
-  removeSpecks(core, width, height, 9)
+  // Drop small cores (e.g. dense stroke junctions or small filled accents).
+  removeSpecks(core, width, height, minCoreArea)
 
   let remainingCore = 0
   for (let i = 0; i < n; i++) {
