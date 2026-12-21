@@ -176,7 +176,7 @@ export function thresholdLineArt(
 
   const normalized = flattenUnevenBackground(effective, width, height)
   const hist = computeHistogram(normalized)
-  const { threshold: otsu } = computeOtsu(hist, n)
+  const otsu = inkValleyCutoff(hist, computeOtsu(hist, n).threshold, n)
 
   // Recompute min/max after optional background normalization
   let normMin = 255
@@ -208,6 +208,45 @@ export function thresholdLineArt(
     }
   }
   return { mask, cutoff, normalized }
+}
+
+/**
+ * Otsu splits ink from paper, but when the image has a third, mid-tone layer
+ * (a grey fill or faded ghost behind the linework), Otsu can land inside that
+ * layer's mode. Half of it is then classed as ink, and the noisy blobs with
+ * pinholes skeletonize into a mesh of tiny cycles. When the cutoff sits on a
+ * dense mode well above the valley on the ink side, move it to the middle of
+ * that valley. Clean bimodal histograms (cutoff already in the valley) are
+ * left unchanged.
+ */
+export function inkValleyCutoff(hist: Uint32Array, otsu: number, total: number): number {
+  if (otsu <= 0 || total <= 0) return otsu
+  const R = 4
+  const sm = new Float64Array(256)
+  for (let v = 0; v < 256; v++) {
+    let s = 0
+    let c = 0
+    for (let d = -R; d <= R; d++) {
+      const j = v + d
+      if (j < 0 || j > 255) continue
+      s += hist[j]
+      c++
+    }
+    sm[v] = s / c
+  }
+  let inkPeak = 0
+  for (let v = 1; v <= otsu; v++) if (sm[v] > sm[inkPeak]) inkPeak = v
+  let valley = inkPeak
+  for (let v = inkPeak; v <= otsu; v++) if (sm[v] < sm[valley]) valley = v
+  const atOtsu = sm[otsu]
+  if (valley >= otsu - R || atOtsu < 4 * sm[valley] || atOtsu < total * 5e-4) return otsu
+  // Middle of the flat low region around the valley.
+  const ceil = 2 * sm[valley] + 1
+  let lo = valley
+  let hi = valley
+  while (lo - 1 > inkPeak && sm[lo - 1] <= ceil) lo--
+  while (hi + 1 < otsu && sm[hi + 1] <= ceil) hi++
+  return Math.round((lo + hi) / 2)
 }
 
 /**
@@ -271,4 +310,72 @@ export function removeSpecks(
   }
 
   return { removedCount, keptComponents }
+}
+
+/**
+ * Fill tiny enclosed background holes in-place. Where neighbouring strokes
+ * merge, thresholding leaves pinholes between them; thinning turns each into a
+ * 1-3px cycle (ladder rungs, micro-loops). Holes are 4-connected background
+ * components of at most `maxArea` pixels that do not touch the image border.
+ * Returns the number of holes filled.
+ */
+export function fillSmallHoles(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  maxArea: number,
+): number {
+  const n = width * height
+  if (n === 0 || maxArea < 1) return 0
+
+  // 0 = unvisited, 1 = in current search, 2 = part of a large / border region.
+  const state = new Uint8Array(n)
+  const queue = new Int32Array(maxArea + 1)
+  let filled = 0
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width
+    for (let x = 1; x < width - 1; x++) {
+      const start = row + x
+      // Every enclosed hole has a pixel whose left neighbour is ink (its
+      // leftmost pixel), so only seed there: keeps the scan near the ink.
+      if (mask[start] !== 0 || state[start] !== 0 || mask[start - 1] === 0) continue
+      let head = 0
+      let tail = 0
+      let large = false
+      queue[tail++] = start
+      state[start] = 1
+      while (head < tail && !large) {
+        const idx = queue[head++]
+        const ix = idx % width
+        const iy = (idx - ix) / width
+        if (ix === 0 || iy === 0 || ix === width - 1 || iy === height - 1) {
+          large = true
+          break
+        }
+        const nb0 = idx - 1
+        const nb1 = idx + 1
+        const nb2 = idx - width
+        const nb3 = idx + width
+        for (let k = 0; k < 4 && !large; k++) {
+          const j = k === 0 ? nb0 : k === 1 ? nb1 : k === 2 ? nb2 : nb3
+          if (mask[j] !== 0) continue
+          const st = state[j]
+          if (st === 1) continue
+          if (st === 2 || tail > maxArea - 1) {
+            large = true
+            break
+          }
+          state[j] = 1
+          queue[tail++] = j
+        }
+      }
+      if (large) {
+        for (let k = 0; k < tail; k++) state[queue[k]] = 2
+      } else {
+        for (let k = 0; k < tail; k++) mask[queue[k]] = 1
+        filled++
+      }
+    }
+  }
+  return filled
 }

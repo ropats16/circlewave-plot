@@ -1,3 +1,4 @@
+import { endTangent, fitChain } from './fit'
 import { refineCenterline, smoothChain, type InkMap } from './smooth'
 import type { TourResult } from './tour'
 
@@ -35,7 +36,8 @@ export interface SkeletonGraphOptions {
   /** Drop isolated connected components whose total ink length is < minLength. */
   minLength: number
   /** Douglas-Peucker simplification epsilon in pixels, applied after
-   *  smoothing (default 0.1 when smoothing, 0.4 otherwise). */
+   *  smoothing when Bézier fitting is off (default 0.1 when smoothing, 0.4
+   *  otherwise). */
   simplifyEpsilon?: number
   /** Ink coverage map; when given, edge points are refined to the sub-pixel
    *  stroke centerline before smoothing. */
@@ -47,6 +49,12 @@ export interface SkeletonGraphOptions {
   /** Junctions joined by an edge at most this long (px) merge into one node
    *  (default 2.5; 0 = off). */
   junctionMergeLength?: number
+  /** Max deviation (px) of the piecewise cubic Bézier fit per edge
+   *  (default 0.7; 0 = off, falls back to Douglas-Peucker). */
+  fitTolerance?: number
+  /** Edge ends at a node whose directions are within this many degrees of
+   *  straight-through share one tangent (default 35; 0 = off). */
+  throughAngle?: number
   /** Drop contours hugging the image border (frame rectangles / edge text). Default true. */
   dropBorderArtifacts?: boolean
 }
@@ -242,6 +250,8 @@ export function buildSkeletonGraph(
   const ink = options.ink
   const simplifyEpsilon = options.simplifyEpsilon ?? (smoothSigma > 0 || ink ? 0.1 : 0.4)
   const dropBorderArtifacts = options.dropBorderArtifacts ?? true
+  const fitTolerance = Math.max(0, options.fitTolerance ?? 0.7)
+  const throughAngle = options.throughAngle ?? 35
 
   // 1. Build 8-connected neighbor bitmask & degree per skeleton pixel.
   //    Suppress redundant diagonal edges whenever either shared orthogonal
@@ -743,7 +753,8 @@ export function buildSkeletonGraph(
   const clusterOf = (pix: number): Cluster | undefined =>
     clusterParent.has(pix) ? clusters.get(findCluster(pix)) : undefined
 
-  // 7. Materialize graph nodes and polished, lightly simplified edges
+  // 7. Materialize graph nodes and polished edges: sub-pixel refinement,
+  //    corner-preserving smoothing, then piecewise cubic Bézier fitting.
   const pixToNode = new Map<number, number>()
   const nodeXList: number[] = []
   const nodeYList: number[] = []
@@ -767,7 +778,14 @@ export function buildSkeletonGraph(
     return id
   }
 
-  const edges: SkeletonGraphEdge[] = []
+  interface Polished {
+    u: number
+    v: number
+    pts: Float32Array
+    compId: number
+    pureLoop: boolean
+  }
+  const polishedEdges: Polished[] = []
   for (let compId = 0; compId < keptComponents.length; compId++) {
     const comp = keptComponents[compId]
     for (const eid of comp.edgeIds) {
@@ -821,31 +839,57 @@ export function buildSkeletonGraph(
       if (smoothSigma > 0) {
         polished = smoothChain(polished, { sigma: smoothSigma, cornerAngle, closed: pureLoop })
       }
-      if (pureLoop) {
-        nodeXList[u] = polished[0]
-        nodeYList[u] = polished[1]
-      }
+      polishedEdges.push({ u, v, pts: polished, compId, pureLoop })
+    }
+  }
 
-      const pts =
-        u === v
-          ? simplifyLoopFixedAnchor(polished, simplifyEpsilon)
-          : simplifyOpenFixedEnds(polished, simplifyEpsilon)
-      const ptCount = pts.length >> 1
-      if (ptCount < 2) continue
+  // Strokes that pass straight through a junction share one tangent there, so
+  // the fitted curves on both sides join smoothly (G1) instead of kinking.
+  const startTan: ([number, number] | null)[] = new Array(polishedEdges.length).fill(null)
+  const endTan: ([number, number] | null)[] = new Array(polishedEdges.length).fill(null)
+  if (fitTolerance > 0 && throughAngle > 0) {
+    assignThroughTangents(polishedEdges, nodeXList.length, throughAngle, startTan, endTan)
+  }
 
-      const length = pointsArcLength(pts)
-      if (length < 1e-6) continue
-
-      edges.push({
-        id: edges.length,
-        u,
-        v,
-        points: pts,
-        n: ptCount,
-        length,
-        componentId: compId,
+  const edges: SkeletonGraphEdge[] = []
+  for (let k = 0; k < polishedEdges.length; k++) {
+    const { u, v, compId, pureLoop } = polishedEdges[k]
+    let polished = polishedEdges[k].pts
+    if (fitTolerance > 0) {
+      polished = fitChain(polished, {
+        tolerance: fitTolerance,
+        cornerAngle,
+        closed: pureLoop,
+        startTangent: startTan[k],
+        endTangent: endTan[k],
       })
     }
+    if (pureLoop) {
+      nodeXList[u] = polished[0]
+      nodeYList[u] = polished[1]
+    }
+
+    const pts =
+      fitTolerance > 0
+        ? polished
+        : u === v
+          ? simplifyLoopFixedAnchor(polished, simplifyEpsilon)
+          : simplifyOpenFixedEnds(polished, simplifyEpsilon)
+    const ptCount = pts.length >> 1
+    if (ptCount < 2) continue
+
+    const length = pointsArcLength(pts)
+    if (length < 1e-6) continue
+
+    edges.push({
+      id: edges.length,
+      u,
+      v,
+      points: pts,
+      n: ptCount,
+      length,
+      componentId: compId,
+    })
   }
 
   return {
@@ -857,6 +901,67 @@ export function buildSkeletonGraph(
     rawEdgeCount,
     droppedComponents,
     droppedBorderComponents,
+  }
+}
+
+/**
+ * Greedily pair edge ends at each node that continue each other (directions
+ * within `angleDeg` of opposite), most-straight pairs first, and give each
+ * pair a shared tangent: the bisector of the two directions.
+ */
+function assignThroughTangents(
+  edges: { u: number; v: number; pts: Float32Array; pureLoop: boolean }[],
+  nodeCount: number,
+  angleDeg: number,
+  startTan: ([number, number] | null)[],
+  endTan: ([number, number] | null)[],
+): void {
+  interface End {
+    e: number
+    atStart: boolean
+    dx: number
+    dy: number
+  }
+  const ends: End[][] = Array.from({ length: nodeCount }, () => [])
+  for (let k = 0; k < edges.length; k++) {
+    const e = edges[k]
+    if (e.pureLoop || e.pts.length < 4) continue
+    const n = e.pts.length >> 1
+    const a = endTangent(e.pts, 0, 1, 0, n - 1, 4)
+    const b = endTangent(e.pts, n - 1, -1, 0, n - 1, 4)
+    if (a[0] !== 0 || a[1] !== 0) ends[e.u].push({ e: k, atStart: true, dx: a[0], dy: a[1] })
+    if (b[0] !== 0 || b[1] !== 0) ends[e.v].push({ e: k, atStart: false, dx: b[0], dy: b[1] })
+  }
+  const maxCos = -Math.cos((angleDeg * Math.PI) / 180)
+  for (const list of ends) {
+    if (list.length < 2) continue
+    const pairs: [number, number, number][] = []
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const c = list[i].dx * list[j].dx + list[i].dy * list[j].dy
+        if (c <= maxCos) pairs.push([c, i, j])
+      }
+    }
+    pairs.sort((p, q) => p[0] - q[0])
+    const used = new Uint8Array(list.length)
+    for (const [, i, j] of pairs) {
+      if (used[i] || used[j]) continue
+      used[i] = used[j] = 1
+      const a = list[i]
+      const b = list[j]
+      let tx = a.dx - b.dx
+      let ty = a.dy - b.dy
+      const l = Math.hypot(tx, ty)
+      if (l < 1e-9) continue
+      tx /= l
+      ty /= l
+      const ta: [number, number] = [tx, ty]
+      const tb: [number, number] = [-tx, -ty]
+      if (a.atStart) startTan[a.e] = ta
+      else endTan[a.e] = ta
+      if (b.atStart) startTan[b.e] = tb
+      else endTan[b.e] = tb
+    }
   }
 }
 
