@@ -1,0 +1,482 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { circlePath, fixturePath } from '../fixtures'
+import type { Epicycle, PointPath, Scene, Spectrum } from '../types'
+import { DEFAULT_THEME, WATERMARK_TEXT } from '../types'
+import {
+  chooseOutSamples,
+  computeLayout,
+  createRenderer,
+  evaluateChains,
+  evaluateFourierExact,
+  normToScreen,
+  sampleClosedPath,
+} from './index'
+
+// ---------- Local naive DFT helper for tests (does not touch src/lib/fourier) ----------
+
+function naiveAnalyze(path: PointPath, maxHarmonics?: number): Spectrum {
+  const n = path.n
+  const maxK = Math.min(Math.floor(n / 2) - 1, maxHarmonics ?? Math.floor(n / 2) - 1)
+  const ax = new Float64Array(maxK + 1)
+  const bx = new Float64Array(maxK + 1)
+  const ay = new Float64Array(maxK + 1)
+  const by = new Float64Array(maxK + 1)
+
+  let sumX0 = 0
+  let sumY0 = 0
+  for (let i = 0; i < n; i++) {
+    sumX0 += path.xy[2 * i]
+    sumY0 += path.xy[2 * i + 1]
+  }
+  ax[0] = sumX0 / n
+  ay[0] = sumY0 / n
+
+  const twoPiOverN = (Math.PI * 2) / n
+  for (let k = 1; k <= maxK; k++) {
+    let reX = 0
+    let imX = 0
+    let reY = 0
+    let imY = 0
+    for (let i = 0; i < n; i++) {
+      const angle = twoPiOverN * k * i
+      const c = Math.cos(angle)
+      const s = Math.sin(angle)
+      const x = path.xy[2 * i]
+      const y = path.xy[2 * i + 1]
+      reX += x * c
+      imX -= x * s
+      reY += y * c
+      imY -= y * s
+    }
+    ax[k] = (2 * reX) / n
+    bx[k] = (-2 * imX) / n
+    ay[k] = (2 * reY) / n
+    by[k] = (-2 * imY) / n
+  }
+
+  return { n, maxK, ax, bx, ay, by }
+}
+
+function naiveReconstruct(s: Spectrum, k: number, outSamples: number): PointPath {
+  const kEff = Math.min(Math.max(0, Math.floor(k)), s.maxK)
+  const xy = new Float32Array(outSamples * 2)
+  for (let i = 0; i < outSamples; i++) {
+    const pt = evaluateFourierExact(s, kEff, i / outSamples)
+    xy[2 * i] = pt.x
+    xy[2 * i + 1] = pt.y
+  }
+  return { xy, n: outSamples }
+}
+
+function naiveEpicycles(s: Spectrum, axis: 'x' | 'y', k: number, maxArms: number): Epicycle[] {
+  const count = Math.min(Math.max(0, Math.floor(k)), s.maxK, Math.max(0, Math.floor(maxArms)))
+  const aArr = axis === 'x' ? s.ax : s.ay
+  const bArr = axis === 'x' ? s.bx : s.by
+  const out: Epicycle[] = []
+  for (let h = 1; h <= count; h++) {
+    const a = aArr[h]
+    const b = bArr[h]
+    out.push({
+      k: h,
+      r: Math.hypot(a, b),
+      phase: -Math.atan2(b, a),
+    })
+  }
+  return out
+}
+
+const mockReconstruct = vi.fn(naiveReconstruct)
+const mockEpicycles = vi.fn(naiveEpicycles)
+
+vi.mock('../fourier/index', () => ({
+  analyze: (p: PointPath) => naiveAnalyze(p),
+  reconstruct: (s: Spectrum, k: number, outSamples: number) => mockReconstruct(s, k, outSamples),
+  epicycles: (s: Spectrum, axis: 'x' | 'y', k: number, maxArms: number) =>
+    mockEpicycles(s, axis, k, maxArms),
+}))
+
+/** Deterministic PRNG (Mulberry32) so tests are 100% reproducible. */
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+// ---------- Pure layout & projection tests ----------
+
+describe('computeLayout', () => {
+  const canvasSizes: readonly { name: string; w: number; h: number }[] = [
+    { name: '9:16 1080p', w: 1080, h: 1920 },
+    { name: '9:16 720p', w: 720, h: 1280 },
+    { name: '1:1 1080', w: 1080, h: 1080 },
+    { name: '16:9 1080p', w: 1920, h: 1080 },
+    { name: '16:9 720p', w: 1280, h: 720 },
+  ]
+  const imageAspects = [0.5, 0.75, 1, 1.333, 1.8]
+
+  it('preserves scene.aspect and keeps drawRect & chain origins inside bounds across all aspects', () => {
+    for (const { w, h } of canvasSizes) {
+      for (const aspect of imageAspects) {
+        const layout = computeLayout(w, h, aspect, 0, 0)
+        expect(layout.drawRect.width / layout.drawRect.height).toBeCloseTo(aspect, 5)
+        expect(layout.drawRect.x).toBeGreaterThan(0)
+        expect(layout.drawRect.y).toBeGreaterThan(0)
+        expect(layout.drawRect.x + layout.drawRect.width).toBeLessThan(w)
+        expect(layout.drawRect.y + layout.drawRect.height).toBeLessThan(h)
+
+        // X-chain sits above drawRect and horizontally aligned with center
+        expect(layout.xChainOrigin.y).toBeGreaterThan(0)
+        expect(layout.xChainOrigin.y).toBeLessThan(layout.drawRect.y)
+        expect(layout.xChainOrigin.x).toBeCloseTo(layout.center.x, 6)
+
+        // Y-chain sits left of drawRect and vertically aligned with center
+        expect(layout.yChainOrigin.x).toBeGreaterThan(0)
+        expect(layout.yChainOrigin.x).toBeLessThan(layout.drawRect.x)
+        expect(layout.yChainOrigin.y).toBeCloseTo(layout.center.y, 6)
+      }
+    }
+  })
+})
+
+describe('epicycle chain tip projection == pen within 1px', () => {
+  // Build a realistic spectrum from fixturePath (small n=512 so naive DFT is instant)
+  const fixtureSpectrum = naiveAnalyze(fixturePath(512), 120)
+  const circleSpectrum = naiveAnalyze(circlePath(256), 64)
+
+  // Also test a spectrum with explicit non-zero DC offset
+  const shiftedSpectrum: Spectrum = {
+    ...fixtureSpectrum,
+    ax: new Float64Array(fixtureSpectrum.ax),
+    ay: new Float64Array(fixtureSpectrum.ay),
+  }
+  shiftedSpectrum.ax[0] = 0.08
+  shiftedSpectrum.ay[0] = -0.06
+
+  const canvasSizes: readonly [number, number][] = [
+    [1080, 1920],
+    [1080, 1080],
+    [1920, 1080],
+    [720, 1280],
+  ]
+  const imageAspects = [0.6, 1.0, 1.5]
+
+  it('projects exactly onto pen when all harmonics are drawn (k <= maxArms, no residual)', () => {
+    const rand = mulberry32(42)
+    const k = 32
+    const maxArms = 64
+
+    for (const spectrum of [circleSpectrum, fixtureSpectrum, shiftedSpectrum]) {
+      const xArms = naiveEpicycles(spectrum, 'x', k, maxArms)
+      const yArms = naiveEpicycles(spectrum, 'y', k, maxArms)
+
+      for (const [w, h] of canvasSizes) {
+        for (const aspect of imageAspects) {
+          const layout = computeLayout(w, h, aspect, spectrum.ax[0], spectrum.ay[0])
+          for (let trial = 0; trial < 15; trial++) {
+            const t = rand()
+            const penNorm = evaluateFourierExact(spectrum, k, t)
+            const { pen, xChain, yChain } = evaluateChains(layout, xArms, yArms, k, t, penNorm)
+
+            expect(xChain.residual).toBeNull()
+            expect(yChain.residual).toBeNull()
+            expect(Math.abs(xChain.tip.x - pen.x)).toBeLessThan(1e-6)
+            expect(Math.abs(yChain.tip.y - pen.y)).toBeLessThan(1e-6)
+            // Chain origins stay fixed regardless of t
+            expect(xChain.origin).toEqual(layout.xChainOrigin)
+            expect(yChain.origin).toEqual(layout.yChainOrigin)
+          }
+        }
+      }
+    }
+  })
+
+  it('projects exactly onto pen with residual arm when k > maxArms across random t and aspects', () => {
+    const rand = mulberry32(1337)
+    const cases: readonly { k: number; maxArms: number }[] = [
+      { k: 120, maxArms: 16 },
+      { k: 120, maxArms: 64 },
+      { k: 80, maxArms: 8 },
+    ]
+
+    for (const spectrum of [fixtureSpectrum, shiftedSpectrum]) {
+      for (const { k, maxArms } of cases) {
+        const xArms = naiveEpicycles(spectrum, 'x', k, maxArms)
+        const yArms = naiveEpicycles(spectrum, 'y', k, maxArms)
+        const reconstructed = naiveReconstruct(spectrum, k, 1024)
+
+        for (const [w, h] of canvasSizes) {
+          for (const aspect of imageAspects) {
+            const layout = computeLayout(w, h, aspect, spectrum.ax[0], spectrum.ay[0])
+            for (let trial = 0; trial < 20; trial++) {
+              const t = rand()
+              // Test with both exact evaluation AND reconstructed path sampling
+              const penNorm = trial % 2 === 0 ? evaluateFourierExact(spectrum, k, t) : sampleClosedPath(reconstructed, t)
+              const { pen, xChain, yChain } = evaluateChains(layout, xArms, yArms, k, t, penNorm)
+
+              expect(xChain.circles).toHaveLength(maxArms)
+              expect(yChain.circles).toHaveLength(maxArms)
+              expect(xChain.residual).not.toBeNull()
+              expect(yChain.residual).not.toBeNull()
+
+              // Tip projection must match pen within 1px (exact to float precision)
+              expect(Math.abs(xChain.tip.x - pen.x)).toBeLessThan(1e-6)
+              expect(Math.abs(yChain.tip.y - pen.y)).toBeLessThan(1e-6)
+
+              // Verify residual arm starts at last drawn joint and ends at tip
+              const lastXJoint = xChain.joints[xChain.joints.length - 1]
+              const lastYJoint = yChain.joints[yChain.joints.length - 1]
+              expect(xChain.residual!.from).toEqual(lastXJoint)
+              expect(xChain.residual!.to).toEqual(xChain.tip)
+              expect(yChain.residual!.from).toEqual(lastYJoint)
+              expect(yChain.residual!.to).toEqual(yChain.tip)
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it('reconstructed path interpolation stays within 1px of exact Fourier curve', () => {
+    const k = 32
+    const outSamples = chooseOutSamples(fixtureSpectrum.n, k)
+    const reconstructed = naiveReconstruct(fixtureSpectrum, k, outSamples)
+    const layout = computeLayout(1080, 1920, 0.75, fixtureSpectrum.ax[0], fixtureSpectrum.ay[0])
+
+    for (let i = 0; i < 25; i++) {
+      const t = i / 25 + 0.0037
+      const exactScreen = normToScreen(layout, ...Object.values(evaluateFourierExact(fixtureSpectrum, k, t)) as [number, number])
+      const sampledScreen = normToScreen(layout, ...Object.values(sampleClosedPath(reconstructed, t)) as [number, number])
+      expect(Math.hypot(exactScreen.x - sampledScreen.x, exactScreen.y - sampledScreen.y)).toBeLessThan(1)
+    }
+  })
+})
+
+describe('chooseOutSamples & sampleClosedPath', () => {
+  it('picks powers of 2 >= 1024 and >= 4*k clamped to spectrum.n', () => {
+    expect(chooseOutSamples(262144, 1)).toBe(1024)
+    expect(chooseOutSamples(262144, 128)).toBe(1024)
+    expect(chooseOutSamples(262144, 320)).toBe(2048)
+    expect(chooseOutSamples(262144, 1024)).toBe(4096)
+    expect(chooseOutSamples(262144, 4096)).toBe(16384)
+    expect(chooseOutSamples(262144, 16384)).toBe(65536)
+    expect(chooseOutSamples(262144, 65536)).toBe(262144)
+    expect(chooseOutSamples(512, 100)).toBe(512)
+  })
+
+  it('wraps closed path smoothly at t=0 and t=1', () => {
+    const p = circlePath(128)
+    const start = sampleClosedPath(p, 0)
+    const end = sampleClosedPath(p, 1)
+    expect(start.x).toBeCloseTo(end.x, 6)
+    expect(start.y).toBeCloseTo(end.y, 6)
+  })
+})
+
+// ---------- Stateful renderer tests (mock canvas) ----------
+
+interface RecordedCtx {
+  ctx: CanvasRenderingContext2D
+  texts: string[]
+  lineToCount: number
+  clearRectCount: number
+  resetCounts: () => void
+}
+
+function createMockCtx(): RecordedCtx {
+  const texts: string[] = []
+  let lineToCount = 0
+  let clearRectCount = 0
+
+  const grad = { addColorStop: () => {} }
+  const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    shadowColor: '',
+    shadowBlur: 0,
+    save: () => {},
+    restore: () => {},
+    fillRect: () => {},
+    clearRect: () => {
+      clearRectCount++
+    },
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {
+      lineToCount++
+    },
+    arc: () => {},
+    stroke: () => {},
+    fill: () => {},
+    setLineDash: () => {},
+    drawImage: () => {},
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+    measureText: (text: string) => ({ width: text.length * 10 }),
+    fillText: (text: string) => {
+      texts.push(text)
+    },
+  } as unknown as CanvasRenderingContext2D
+
+  return {
+    ctx,
+    texts,
+    get lineToCount() {
+      return lineToCount
+    },
+    get clearRectCount() {
+      return clearRectCount
+    },
+    resetCounts() {
+      texts.length = 0
+      lineToCount = 0
+      clearRectCount = 0
+    },
+  }
+}
+
+describe('createRenderer stateful behavior', () => {
+  const originalOffscreen = globalThis.OffscreenCanvas
+
+  afterEach(() => {
+    mockReconstruct.mockClear()
+    mockEpicycles.mockClear()
+    if (originalOffscreen === undefined) {
+      delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+    } else {
+      globalThis.OffscreenCanvas = originalOffscreen
+    }
+  })
+
+  function makeScene(): Scene {
+    return {
+      spectrum: naiveAnalyze(fixturePath(256), 60),
+      ghost: null,
+      aspect: 0.75,
+      timeline: { harmonics: [1, 8, 50], roundSeconds: 5, endCardSeconds: 5 },
+      theme: DEFAULT_THEME,
+      showGhost: false,
+      showEquations: true,
+      maxArms: 16,
+    }
+  }
+
+  it('draws overlays + watermark on round and endcard frames, and omits watermark when null', () => {
+    const renderer = createRenderer(makeScene())
+    const main = createMockCtx()
+
+    // Round 1 frame with watermark
+    const f1 = renderer.draw(main.ctx, 2.5, {
+      width: 1080,
+      height: 1920,
+      purpose: 'export',
+      watermarkText: WATERMARK_TEXT,
+    })
+    expect(f1.phase).toBe('round')
+    expect(f1.roundIndex).toBe(0)
+    expect(main.texts).toContain(WATERMARK_TEXT)
+    expect(main.texts).toContain('H A R M O N I C S')
+    expect(main.texts.some((t) => t.includes('x(t)'))).toBe(true)
+
+    // End card frame with watermark
+    main.resetCounts()
+    const fEnd = renderer.draw(main.ctx, 16, {
+      width: 1080,
+      height: 1920,
+      purpose: 'export',
+      watermarkText: WATERMARK_TEXT,
+    })
+    expect(fEnd.phase).toBe('endcard')
+    expect(main.texts).toContain('50 CIRCLES.')
+    expect(main.texts).toContain('ONE EQUATION.')
+    expect(main.texts).toContain(WATERMARK_TEXT)
+    expect(main.texts.some((t) => t.includes('x(t)'))).toBe(true)
+
+    // Preview frame with watermarkText: null
+    main.resetCounts()
+    renderer.draw(main.ctx, 16.5, {
+      width: 1080,
+      height: 1920,
+      purpose: 'preview',
+      watermarkText: null,
+    })
+    expect(main.texts).not.toContain(WATERMARK_TEXT)
+
+    renderer.dispose()
+    expect(() =>
+      renderer.draw(main.ctx, 0, {
+        width: 1080,
+        height: 1920,
+        purpose: 'preview',
+        watermarkText: null,
+      }),
+    ).toThrow()
+  })
+
+  it('appends incrementally on forward frames and rebuilds on backwards seek using offscreen trace canvas', () => {
+    const offscreenRecorders: RecordedCtx[] = []
+
+    class FakeOffscreenCanvas {
+      width: number
+      height: number
+      private rec: RecordedCtx
+      constructor(w: number, h: number) {
+        this.width = w
+        this.height = h
+        this.rec = createMockCtx()
+        offscreenRecorders.push(this.rec)
+      }
+      getContext() {
+        return this.rec.ctx
+      }
+    }
+    ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = FakeOffscreenCanvas
+
+    const renderer = createRenderer(makeScene())
+    const main = createMockCtx()
+    const opts = { width: 1080, height: 1920, purpose: 'preview' as const, watermarkText: null }
+
+    // Frame at 50% of round 0 -> initial build draws half the path
+    renderer.draw(main.ctx, 2.5, opts)
+    const currRec = offscreenRecorders[0]
+    const firstBuildLineTos = currRec.lineToCount
+    expect(firstBuildLineTos).toBeGreaterThan(20)
+    expect(mockReconstruct).toHaveBeenCalledTimes(1)
+
+    // Small forward step to 55% of round 0 -> incremental append ONLY (no clearRect, few lineTos, no re-reconstruct)
+    currRec.resetCounts()
+    renderer.draw(main.ctx, 2.75, opts)
+    expect(currRec.clearRectCount).toBe(0)
+    expect(currRec.lineToCount).toBeGreaterThan(0)
+    expect(currRec.lineToCount).toBeLessThan(firstBuildLineTos / 3)
+    expect(mockReconstruct).toHaveBeenCalledTimes(1)
+
+    // Seek backwards to 25% of round 0 -> triggers clearRect + rebuild
+    currRec.resetCounts()
+    renderer.draw(main.ctx, 1.25, opts)
+    expect(currRec.clearRectCount).toBeGreaterThan(0)
+    expect(currRec.lineToCount).toBeGreaterThan(0)
+    expect(mockReconstruct).toHaveBeenCalledTimes(1) // Still cached for current round!
+
+    // Advance sequentially to round 1 -> only reconstructs round 1 (round 0 still available before eviction)
+    renderer.draw(main.ctx, 6.0, opts)
+    expect(mockReconstruct).toHaveBeenCalledTimes(2)
+
+    // Advance sequentially to round 2 -> reconstructs round 2, evicts round 0
+    renderer.draw(main.ctx, 11.0, opts)
+    expect(mockReconstruct).toHaveBeenCalledTimes(3)
+
+    renderer.dispose()
+  })
+})
