@@ -7,7 +7,7 @@
 import { epicycles, reconstruct } from '../fourier/index'
 import { frameAt } from '../timeline'
 import type { Epicycle, FrameInfo, PointPath, Renderer, RenderOptions, Scene } from '../types'
-import { evaluateChains, sampleClosedPath } from './epicycles'
+import { chainScaleFor, evaluateChains, sampleClosedPath } from './epicycles'
 import type { ChainGeometry } from './epicycles'
 import { chooseOutSamples, computeLayout, normToScreen } from './layout'
 import type { Point2D, RenderLayout } from './layout'
@@ -16,7 +16,7 @@ import type { Canvas2DContext } from './overlays'
 
 export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2 } from './layout'
 export type { Point2D, Rect, RenderLayout } from './layout'
-export { evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
+export { chainScaleFor, evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
 export type { ChainGeometry, ChainsEvaluation, EpicycleCircle, ResidualArm } from './epicycles'
 
 type OffscreenSurface = OffscreenCanvas | HTMLCanvasElement
@@ -207,14 +207,14 @@ function drawProjectionsAndPen(
   ctx.setLineDash([dashLen, dashLen])
   ctx.globalAlpha = 0.46
 
-  // Vertical dashed line: x-chain tip -> pen
+  // Dashed line: x-chain tip -> pen
   ctx.strokeStyle = xColor
   ctx.beginPath()
   ctx.moveTo(xTip.x, xTip.y)
   ctx.lineTo(pen.x, pen.y)
   ctx.stroke()
 
-  // Horizontal dashed line: y-chain tip -> pen
+  // Dashed line: y-chain tip -> pen
   ctx.strokeStyle = yColor
   ctx.beginPath()
   ctx.moveTo(yTip.x, yTip.y)
@@ -460,6 +460,13 @@ export function createRenderer(scene: Scene): Renderer {
     return targetIdx
   }
 
+  // Constant per scene: radii sum of the fullest drawn chain, so chain scale
+  // stays fixed across rounds (no jumps as more arms appear).
+  const radiusSum = (axis: 'x' | 'y') =>
+    epicycles(scene.spectrum, axis, scene.maxArms, scene.maxArms).reduce((acc, a) => acc + a.r, 0)
+  const radiusSumX = radiusSum('x')
+  const radiusSumY = radiusSum('y')
+
   return {
     draw(ctx: Canvas2DContext, time: number, opts: RenderOptions): FrameInfo {
       if (disposed) {
@@ -539,6 +546,10 @@ export function createRenderer(scene: Scene): Renderer {
           roundData.kEff,
           frame.progress,
           penNorm,
+          {
+            x: chainScaleFor(layout.scale, layout.xChainRadius, radiusSumX),
+            y: chainScaleFor(layout.scale, layout.yChainRadius, radiusSumY),
+          },
         )
 
         // Bridge tiny sub-sample gap from last committed trace vertex to current pen tip

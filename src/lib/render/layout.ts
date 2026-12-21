@@ -33,10 +33,19 @@ export interface RenderLayout {
   /** Normalized content box dimensions (max(normW, normH) === 1). */
   normWidth: number
   normHeight: number
-  /** Fixed screen origin of the X-chain (centered above drawing area, shifted by ax[0]). */
+  /** Fixed screen origin of the X-chain (centered in the band above the drawing). */
   xChainOrigin: Point2D
-  /** Fixed screen origin of the Y-chain (to the left of drawing area, shifted by ay[0]). */
+  /** Fixed screen origin of the Y-chain (centered in the band left of the drawing). */
   yChainOrigin: Point2D
+  /** Radius budget (px) for the X-chain slot above the drawing. Chains are
+   *  drawn at their own scale (<= scale) so they never clip; tips connect to
+   *  the pen with dashed lines, like the reference reel. */
+  xChainRadius: number
+  /** Radius budget (px) for the Y-chain slot left of the drawing. */
+  yChainRadius: number
+  /** Spectrum DC offsets (normalized), subtracted when mapping chain sums. */
+  dcX: number
+  dcY: number
   /** Vertical anchor for end-card headline (above drawing area). */
   endCardTitleY: number
 }
@@ -117,23 +126,19 @@ export function computeLayout(
     height: drawH,
   }
 
-  // Equations occupy roughly [padTop .. padTop + unit * 0.095] in top-left.
-  const equationsBottom = padTop + unit * 0.095
+  // X-chain: compact, centered in the band below equations (~unit*0.1) and above the drawing.
+  const xBandTop = padTop + unit * 0.1
+  const xBandBottom = Math.max(xBandTop + unit * 0.08, drawRect.y - unit * 0.02)
+  const xChainRadius = Math.min(unit * 0.15, Math.max(unit * 0.035, (xBandBottom - xBandTop) * 0.45))
+  const xChainOriginX = centerX
+  const xChainOriginY = (xBandTop + xBandBottom) * 0.5
 
-  // X-chain sits centered horizontally over the drawing center (shifted by constant DC ax[0]),
-  // positioned vertically between equations and the top of the drawing box.
-  const xChainYIdeal = (equationsBottom + drawRect.y) * 0.5
-  const xChainMinY = padTop + unit * 0.1
-  const xChainMaxY = Math.max(xChainMinY, drawRect.y - unit * 0.06)
-  const xChainOriginY = Math.max(xChainMinY, Math.min(xChainMaxY, xChainYIdeal))
-  const xChainOriginX = centerX + dcX * scale
-
-  // Y-chain sits to the left of the drawing box, vertically aligned with drawing center (+ DC ay[0]).
-  const yChainMinX = padX + unit * 0.08
-  const yChainMaxX = Math.max(yChainMinX, drawRect.x - unit * 0.08)
-  const desiredLeftGap = Math.max(unit * 0.14, drawH * 0.22)
-  const yChainOriginX = Math.max(yChainMinX, Math.min(yChainMaxX, drawRect.x - desiredLeftGap))
-  const yChainOriginY = centerY + dcY * scale
+  // Y-chain: compact, centered in the band left of the drawing.
+  const yBandLeft = padX
+  const yBandRight = Math.max(yBandLeft + unit * 0.08, drawRect.x - unit * 0.02)
+  const yChainRadius = Math.min(unit * 0.15, Math.max(unit * 0.035, (yBandRight - yBandLeft) * 0.45))
+  const yChainOriginX = (yBandLeft + yBandRight) * 0.5
+  const yChainOriginY = centerY
 
   // End-card title sits comfortably in the upper region above the drawing box.
   const endCardTitleY = Math.max(padTop + unit * 0.06, drawRect.y * 0.42)
@@ -152,6 +157,10 @@ export function computeLayout(
     normHeight,
     xChainOrigin: { x: xChainOriginX, y: xChainOriginY },
     yChainOrigin: { x: yChainOriginX, y: yChainOriginY },
+    xChainRadius,
+    yChainRadius,
+    dcX,
+    dcY,
     endCardTitleY,
   }
 }
