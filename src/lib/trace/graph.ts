@@ -1,3 +1,4 @@
+import { refineCenterline, smoothChain, type InkMap } from './smooth'
 import type { TourResult } from './tour'
 
 // 8-connected neighbor offsets in clockwise order starting at N
@@ -33,8 +34,19 @@ export interface SkeletonGraph {
 export interface SkeletonGraphOptions {
   /** Drop isolated connected components whose total ink length is < minLength. */
   minLength: number
-  /** Douglas-Peucker simplification epsilon in pixels (default 0.4). */
+  /** Douglas-Peucker simplification epsilon in pixels, applied after
+   *  smoothing (default 0.1 when smoothing, 0.4 otherwise). */
   simplifyEpsilon?: number
+  /** Ink coverage map; when given, edge points are refined to the sub-pixel
+   *  stroke centerline before smoothing. */
+  ink?: InkMap
+  /** Corner-preserving Gaussian smoothing sigma in px (default 1.5; 0 = off). */
+  smoothSigma?: number
+  /** Turning angle (deg) treated as a corner and never smoothed (default 50). */
+  cornerAngle?: number
+  /** Junctions joined by an edge at most this long (px) merge into one node
+   *  (default 2.5; 0 = off). */
+  junctionMergeLength?: number
   /** Drop contours hugging the image border (frame rectangles / edge text). Default true. */
   dropBorderArtifacts?: boolean
 }
@@ -222,7 +234,13 @@ export function buildSkeletonGraph(
   }
 
   const minLength = Math.max(0, options.minLength)
-  const simplifyEpsilon = options.simplifyEpsilon ?? 0.4
+  const smoothSigma = Math.max(0, options.smoothSigma ?? 1.5)
+  const cornerAngle = options.cornerAngle ?? 50
+  const junctionMergeLength = Math.max(0, options.junctionMergeLength ?? 2.5)
+  /** Max pixel extent (bbox side) of a contracted junction cluster. */
+  const junctionMergeExtent = 2
+  const ink = options.ink
+  const simplifyEpsilon = options.simplifyEpsilon ?? (smoothSigma > 0 || ink ? 0.1 : 0.4)
   const dropBorderArtifacts = options.dropBorderArtifacts ?? true
 
   // 1. Build 8-connected neighbor bitmask & degree per skeleton pixel.
@@ -611,19 +629,140 @@ export function buildSkeletonGraph(
   // Sort components by descending ink length so component 0 is the main figure
   keptComponents.sort((a, b) => b.inkLength - a.inkLength)
 
-  // 6. Materialize graph nodes and lightly simplified edges
+  // 6. Contract junction clusters: junction pairs joined by a tiny edge (thinning
+  //    debris where strokes merge) collapse into one node at their centroid, so
+  //    the walk doesn't zig-zag through 1-2px ladders and micro-loops.
+  const degOf = (pix: number): number => endpointMap.get(pix)?.length ?? 0
+  const clusterParent = new Map<number, number>()
+  const findCluster = (pix: number): number => {
+    let r = pix
+    let p = clusterParent.get(r)
+    while (p !== undefined && p !== r) {
+      r = p
+      p = clusterParent.get(r)
+    }
+    let cur = pix
+    while (cur !== r) {
+      const nxt = clusterParent.get(cur)!
+      clusterParent.set(cur, r)
+      cur = nxt
+    }
+    return r
+  }
+  const isTinyJunctionEdge = (re: RawEdge): boolean => {
+    if (junctionMergeLength <= 0 || re.length > junctionMergeLength) return false
+    const p0 = re.pixels[0]
+    const p1 = re.pixels[re.pixels.length - 1]
+    return p0 !== p1 && degOf(p0) >= 3 && degOf(p1) >= 3
+  }
+  // Cluster pixel bounds (keyed by root) cap contraction to a small extent, so
+  // chains of tiny edges never snowball into one star-shaped hub.
+  const clusterBounds = new Map<number, [number, number, number, number]>()
+  const boundsOf = (root: number): [number, number, number, number] => {
+    const b = clusterBounds.get(root)
+    if (b) return b
+    const x = root % width
+    const y = (root - x) / width
+    return [x, y, x, y]
+  }
+  const tinyEdges: RawEdge[] = []
+  for (const comp of keptComponents) {
+    // Never contract a component made only of tiny edges (it would vanish).
+    let hasLong = false
+    for (const eid of comp.edgeIds) {
+      const re = rawEdges[eid]
+      if (re.alive && !isTinyJunctionEdge(re)) {
+        hasLong = true
+        break
+      }
+    }
+    if (!hasLong) continue
+    for (const eid of comp.edgeIds) {
+      const re = rawEdges[eid]
+      if (re.alive && isTinyJunctionEdge(re)) tinyEdges.push(re)
+    }
+  }
+  tinyEdges.sort((a, b) => a.length - b.length || a.id - b.id)
+  for (const re of tinyEdges) {
+    const a = findCluster(re.pixels[0])
+    const b = findCluster(re.pixels[re.pixels.length - 1])
+    if (a === b) continue
+    const ba = boundsOf(a)
+    const bb = boundsOf(b)
+    const merged: [number, number, number, number] = [
+      Math.min(ba[0], bb[0]),
+      Math.min(ba[1], bb[1]),
+      Math.max(ba[2], bb[2]),
+      Math.max(ba[3], bb[3]),
+    ]
+    if (Math.max(merged[2] - merged[0], merged[3] - merged[1]) > junctionMergeExtent) continue
+    if (!clusterParent.has(a)) clusterParent.set(a, a)
+    clusterParent.set(b, a)
+    clusterBounds.set(a, merged)
+    clusterBounds.delete(b)
+  }
+
+  interface Cluster {
+    x: number
+    y: number
+    /** Max member distance from centroid + slack: chain points inside are trimmed. */
+    radius: number
+    size: number
+  }
+  const clusters = new Map<number, Cluster>()
+  if (clusterParent.size > 0) {
+    const members = new Map<number, number[]>()
+    for (const pix of clusterParent.keys()) {
+      const r = findCluster(pix)
+      let list = members.get(r)
+      if (!list) {
+        list = []
+        members.set(r, list)
+      }
+      list.push(pix)
+    }
+    for (const [r, list] of members) {
+      let sx = 0
+      let sy = 0
+      for (const pix of list) {
+        const x = pix % width
+        sx += x + 0.5
+        sy += (pix - x) / width + 0.5
+      }
+      const cx = sx / list.length
+      const cy = sy / list.length
+      let rad = 0
+      for (const pix of list) {
+        const x = pix % width
+        const d = Math.hypot(x + 0.5 - cx, (pix - x) / width + 0.5 - cy)
+        if (d > rad) rad = d
+      }
+      clusters.set(r, { x: cx, y: cy, radius: rad + 0.75, size: list.length })
+    }
+  }
+  const clusterOf = (pix: number): Cluster | undefined =>
+    clusterParent.has(pix) ? clusters.get(findCluster(pix)) : undefined
+
+  // 7. Materialize graph nodes and polished, lightly simplified edges
   const pixToNode = new Map<number, number>()
   const nodeXList: number[] = []
   const nodeYList: number[] = []
 
-  const getOrCreateNode = (pix: number): number => {
+  const getOrCreateNode = (pix0: number): number => {
+    const pix = clusterParent.has(pix0) ? findCluster(pix0) : pix0
     const existing = pixToNode.get(pix)
     if (existing !== undefined) return existing
     const id = nodeXList.length
-    const x = pix % width
-    const y = (pix - x) / width
-    nodeXList.push(x + 0.5)
-    nodeYList.push(y + 0.5)
+    const c = clusters.get(pix)
+    if (c) {
+      nodeXList.push(c.x)
+      nodeYList.push(c.y)
+    } else {
+      const x = pix % width
+      const y = (pix - x) / width
+      nodeXList.push(x + 0.5)
+      nodeYList.push(y + 0.5)
+    }
     pixToNode.set(pix, id)
     return id
   }
@@ -635,22 +774,62 @@ export function buildSkeletonGraph(
       const re = rawEdges[eid]
       if (!re.alive || re.pixels.length < 2) continue
 
-      const u = getOrCreateNode(re.pixels[0])
-      const v = getOrCreateNode(re.pixels[re.pixels.length - 1])
-      const m = re.pixels.length
+      const p0 = re.pixels[0]
+      const p1 = re.pixels[re.pixels.length - 1]
+      const c0 = clusterOf(p0)
+      const c1 = clusterOf(p1)
+      // Tiny edges inside a contracted cluster disappear into its node.
+      if (c0 && c0 === c1 && re.length <= junctionMergeLength) continue
+
+      const u = getOrCreateNode(p0)
+      const v = getOrCreateNode(p1)
+      let lo = 0
+      let hi = re.pixels.length - 1
+      // Trim chain pixels that lie inside a contracted cluster so the edge
+      // leaves the cluster centroid cleanly (no back-tracking hook).
+      const inside = (pix: number, c: Cluster): boolean => {
+        const x = pix % width
+        return Math.hypot(x + 0.5 - c.x, (pix - x) / width + 0.5 - c.y) < c.radius
+      }
+      if (c0 && c0.size > 1) {
+        while (hi - lo > 1 && inside(re.pixels[lo + 1], c0)) lo++
+      }
+      if (c1 && c1.size > 1) {
+        while (hi - lo > 1 && inside(re.pixels[hi - 1], c1)) hi--
+      }
+      const m = hi - lo + 1
       const rawPts = new Float32Array(m * 2)
       for (let i = 0; i < m; i++) {
-        const idx = re.pixels[i]
+        const idx = re.pixels[lo + i]
         const x = idx % width
         const y = (idx - x) / width
         rawPts[2 * i] = x + 0.5
         rawPts[2 * i + 1] = y + 0.5
       }
+      rawPts[0] = nodeXList[u]
+      rawPts[1] = nodeYList[u]
+      rawPts[2 * (m - 1)] = nodeXList[v]
+      rawPts[2 * (m - 1) + 1] = nodeYList[v]
+
+      // Pure loops (anchor touches only this edge) may move their anchor;
+      // all other edges keep both node endpoints exact so they still meet.
+      const pureLoop = u === v && !c0 && degOf(p0) === 2
+      let polished: Float32Array = rawPts
+      if (ink) {
+        polished = refineCenterline(polished, ink, { closed: pureLoop })
+      }
+      if (smoothSigma > 0) {
+        polished = smoothChain(polished, { sigma: smoothSigma, cornerAngle, closed: pureLoop })
+      }
+      if (pureLoop) {
+        nodeXList[u] = polished[0]
+        nodeYList[u] = polished[1]
+      }
 
       const pts =
         u === v
-          ? simplifyLoopFixedAnchor(rawPts, simplifyEpsilon)
-          : simplifyOpenFixedEnds(rawPts, simplifyEpsilon)
+          ? simplifyLoopFixedAnchor(polished, simplifyEpsilon)
+          : simplifyOpenFixedEnds(polished, simplifyEpsilon)
       const ptCount = pts.length >> 1
       if (ptCount < 2) continue
 

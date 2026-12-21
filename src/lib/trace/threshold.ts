@@ -5,6 +5,8 @@ export interface ThresholdResult {
   mask: Uint8Array
   /** Effective grayscale cutoff used (pixels <= cutoff are foreground). */
   cutoff: number
+  /** Ink-dark grayscale the cutoff applies to (after invert + flattening). */
+  normalized: Uint8Array
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -157,7 +159,7 @@ export function thresholdLineArt(
 ): ThresholdResult {
   const n = width * height
   const mask = new Uint8Array(n)
-  if (n === 0) return { mask, cutoff: 0 }
+  if (n === 0) return { mask, cutoff: 0, normalized: new Uint8Array(0) }
 
   const effective = invert ? invertGrayscale(gray) : gray
   let min = 255
@@ -169,7 +171,7 @@ export function thresholdLineArt(
   }
   // Flat / blank image
   if (max - min < 12) {
-    return { mask, cutoff: min }
+    return { mask, cutoff: min, normalized: effective }
   }
 
   const normalized = flattenUnevenBackground(effective, width, height)
@@ -205,7 +207,7 @@ export function thresholdLineArt(
       mask[i] = 1
     }
   }
-  return { mask, cutoff }
+  return { mask, cutoff, normalized }
 }
 
 /**
