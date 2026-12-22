@@ -15,47 +15,73 @@ function roundUpToNiceK(k: number): number {
   return MAX_K
 }
 
+/** Longest side of the drawing in a 1080p export, px per normalized unit. */
+export const EXPORT_PX = 724
+/** RMS error (px) around which a viewer stops seeing any difference. */
+const VISIBLE_PX = 0.35
+/** Every round must cut the visible error by at least this factor. */
+const MIN_GAIN = 1.4
+/** One typical round: error cut and harmonics multiplied by about this much. */
+const TYPICAL_GAIN = 2.5
+const TYPICAL_GROWTH = 2.5
+/** 60s at the default 5s per round plus end card. */
+export const MAX_AUTO_ROUNDS = 11
+
 /**
- * Build a roughly geometric ladder of strictly increasing, unique "nice" harmonic
- * counts from 1 up to `kMax` rounded up to a nice number >= kMax.
- * May contain fewer than `rounds` entries when `kMax` is small.
+ * Harmonic counts for the auto schedule, chosen from the image's error curve
+ * (`curve[k]` = RMS error of k harmonics, normalized; see `errorCurve`).
+ *
+ * Starts at 1 and always ends at `kNeeded` rounded up to a "nice" count. Between
+ * them it picks the nice counts whose steps are closest to one typical round,
+ * where a step's size counts both the error it removes and the growth in
+ * harmonics. The number of rounds follows from that: a simple drawing gets fewer.
+ * A step that would not visibly improve on the previous round is never taken.
  */
-export function autoHarmonics(kMax: number, rounds = 11): number[] {
-  const targetRounds = Math.max(1, Math.round(Number.isFinite(rounds) ? rounds : 11))
-  const top = roundUpToNiceK(kMax)
-  if (targetRounds === 1 || top === 1) return [top]
+export function autoLadder(curve: ArrayLike<number>, kNeeded: number): number[] {
+  const top = roundUpToNiceK(kNeeded)
+  const ks = NICE_KS.filter((k) => k <= top)
+  const last = ks.length - 1
+  const visible = ks.map((k) => Math.hypot((curve[Math.min(k, curve.length - 1)] ?? 0) * EXPORT_PX, VISIBLE_PX))
+  const minGain = Math.log(MIN_GAIN)
 
-  const candidates = NICE_KS.filter((k) => k <= top)
-  if (candidates.length <= targetRounds) {
-    return [...candidates]
+  // best[r][j]: cheapest way to reach ks[j] in r + 1 rounds from ks[0].
+  type Node = { cost: number; from: number }
+  const best: Node[][] = [ks.map((_, j) => ({ cost: j === 0 ? 0 : Infinity, from: -1 }))]
+  for (let r = 1; r < Math.min(MAX_AUTO_ROUNDS, ks.length); r++) {
+    best.push(
+      ks.map((k, j) => {
+        const node: Node = { cost: Infinity, from: -1 }
+        for (let i = 0; i < j; i++) {
+          const gain = Math.log(visible[i] / visible[j])
+          if (gain < minGain) continue
+          const step = (gain / Math.log(TYPICAL_GAIN) + Math.log(k / ks[i]) / Math.log(TYPICAL_GROWTH)) / 2
+          const cost = best[r - 1][i].cost + (step - 1) ** 2
+          if (cost < node.cost) {
+            node.cost = cost
+            node.from = i
+          }
+        }
+        return node
+      }),
+    )
   }
 
-  const picked = new Set<number>([1, top])
-  const logTop = Math.log(top)
-  for (let i = 1; i < targetRounds - 1; i++) {
-    const logTarget = (i / (targetRounds - 1)) * logTop
-    let best = candidates[0]
-    let bestDist = Number.POSITIVE_INFINITY
-    for (let j = 0; j < candidates.length; j++) {
-      const dist = Math.abs(Math.log(candidates[j]) - logTarget)
-      if (dist < bestDist) {
-        bestDist = dist
-        best = candidates[j]
-      }
-    }
-    picked.add(best)
-  }
-
-  return [...picked].sort((a, b) => a - b)
+  let rounds = 0
+  for (let r = 1; r < best.length; r++) if (best[r][last].cost < best[rounds][last].cost) rounds = r
+  if (!Number.isFinite(best[rounds][last].cost)) return [top] // one harmonic already looks the same
+  const ladder: number[] = []
+  for (let r = rounds, j = last; r >= 0; j = best[r][j].from, r--) ladder.unshift(ks[j])
+  return ladder
 }
 
-export function scheduleToHarmonics(s: HarmonicSchedule, kAuto?: number): number[] {
-  if (s.kind === 'auto') {
-    if (kAuto !== undefined && Number.isFinite(kAuto)) {
-      return autoHarmonics(kAuto)
-    }
-    return [...DEFAULT_KS]
-  }
+/** Ladder for a typical drawing (error ~ 1/k), for when no spectrum is at hand. */
+export function autoHarmonics(kMax: number): number[] {
+  return autoLadder(Array.from({ length: clampK(kMax) + 1 }, (_, k) => 0.25 / Math.max(1, k)), kMax)
+}
+
+/** `autoKs`: the image's `autoLadder`, once known. */
+export function scheduleToHarmonics(s: HarmonicSchedule, autoKs?: readonly number[] | null): number[] {
+  if (s.kind === 'auto') return autoKs?.length ? [...autoKs] : [...DEFAULT_KS]
   if (s.kind === 'preset') return [...DEFAULT_KS]
   if (s.kind === 'fixed') return [clampK(s.k)]
   const ks = [...new Set(s.ks.map(clampK))].sort((a, b) => a - b)

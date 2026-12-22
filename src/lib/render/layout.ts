@@ -202,15 +202,15 @@ export function prevPow2(v: number): number {
 }
 
 /**
- * Choose reconstruction sample count for a given spectrum size `n` and harmonic count `k`:
- * power of 2, at least 1024 and at least 4*k (for smooth curves & zero aliasing),
- * clamped to the largest power of 2 <= spectrum.n.
+ * Reconstruction samples for harmonics 1..k: a power of 2, at least 1024 and at
+ * least 4*k (smooth curves), at most `spectrumN`. With `length` (px the curve
+ * covers on the largest export), no more than 4 samples per px: beyond that
+ * points only cost memory and drawing time.
  */
-export function chooseOutSamples(spectrumN: number, k: number): number {
+export function chooseOutSamples(spectrumN: number, k: number, length = Infinity): number {
   const maxPow2 = prevPow2(Math.max(2, Math.floor(spectrumN)))
-  const safeK = Math.max(1, Math.floor(k))
-  const desired = nextPow2(Math.max(1024, 4 * safeK))
-  return Math.min(maxPow2, desired)
+  const byHarmonics = 4 * Math.max(1, Math.floor(k))
+  return Math.min(maxPow2, nextPow2(Math.max(1024, Math.min(byHarmonics, 4 * length))))
 }
 
 /** Format an integer with en-US thousands separators (e.g. 65536 -> "65,536"). */

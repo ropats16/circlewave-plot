@@ -1,65 +1,33 @@
 /**
  * Stateful Fourier epicycle renderer with offscreen accumulated-trace canvases,
- * 2-round reconstructed path cache (current + next), residual arm projection,
- * and overlays matching the CircleWave visual design.
+ * residual arm projection, and overlays matching the CircleWave visual design.
+ * Draws from a prepared scene (see `prepareScene`), so no frame does Fourier work.
  */
 
-import { epicycles, reconstruct } from '../fourier/index'
 import { frameAt } from '../timeline'
-import type { Epicycle, FrameInfo, PointPath, Renderer, RenderOptions, Scene } from '../types'
+import type { FrameInfo, PointPath, Renderer, RenderOptions, Scene } from '../types'
 import { evaluateChains, sampleClosedPath } from './epicycles'
 import type { ChainGeometry } from './epicycles'
-import { chooseOutSamples, computeLayout, normToScreen, scaleDrawing } from './layout'
+import { tintGhost } from './ghost'
+import { computeLayout, normToScreen, scaleDrawing } from './layout'
 import type { Point2D, RenderLayout } from './layout'
 import { drawEndCard, drawEquations, drawRoundHud, drawWatermark } from './overlays'
 import type { Canvas2DContext } from './overlays'
-import { chainExtent, placeChains } from './placement'
-import type { ChainPlacement, Extent } from './placement'
+import { applyPlacement, canvasShape, solvePlacement } from './placement'
+import type { ChainPlacement } from './placement'
+import { prepareScene } from './prepare'
+import type { PreparedRound } from './prepare'
+import { createSurface, get2DContext, releaseSurface } from './surface'
+import type { OffscreenSurface } from './surface'
 
 export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2, scaleDrawing } from './layout'
 export type { Point2D, Rect, RenderLayout } from './layout'
 export { evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
 export { chainExtent, placeChains } from './placement'
+export { prepareScene } from './prepare'
+export type { PreparedRound, PreparedScene } from './prepare'
 export type { ChainPlacement, Extent, PlacedChain } from './placement'
 export type { ChainGeometry, ChainsEvaluation, EpicycleCircle, ResidualArm } from './epicycles'
-
-type OffscreenSurface = OffscreenCanvas | HTMLCanvasElement
-
-interface CachedRound {
-  roundIndex: number
-  k: number
-  kEff: number
-  path: PointPath
-  xArms: Epicycle[]
-  yArms: Epicycle[]
-}
-
-/** Harmonics used to measure ink and chain extents for placement. */
-const PLACEMENT_MAX_K = 4096
-
-function createSurface(width: number, height: number): OffscreenSurface | null {
-  if (typeof OffscreenCanvas !== 'undefined') {
-    return new OffscreenCanvas(width, height)
-  }
-  if (typeof document !== 'undefined') {
-    const el = document.createElement('canvas')
-    el.width = width
-    el.height = height
-    return el
-  }
-  return null
-}
-
-function get2DContext(surface: OffscreenSurface | null): Canvas2DContext | null {
-  if (!surface) return null
-  return surface.getContext('2d') as Canvas2DContext | null
-}
-
-function releaseSurface(surface: OffscreenSurface | null): void {
-  if (!surface) return
-  surface.width = 0
-  surface.height = 0
-}
 
 function appendTraceSegments(
   traceCtx: Canvas2DContext,
@@ -271,8 +239,7 @@ export function createRenderer(scene: Scene): Renderer {
   const dcX = scene.spectrum.ax[0] ?? 0
   const dcY = scene.spectrum.ay[0] ?? 0
 
-  // Cache of reconstructed paths + arms: retains at most current + next round.
-  const roundCache = new Map<number, CachedRound>()
+  const prepared = scene.prepared ?? prepareScene(scene.spectrum, scene.timeline.harmonics, scene.aspect, maxArms)
 
   // Offscreen accumulated-trace canvases (current round & completed previous round).
   let currTraceSurface: OffscreenSurface | null = null
@@ -292,34 +259,6 @@ export function createRenderer(scene: Scene): Renderer {
   let prevRoundIndex = -1
   let hasPrevTrace = false
   let disposed = false
-
-  function buildRoundData(roundIndex: number): CachedRound {
-    const k = scene.timeline.harmonics[roundIndex] ?? 1
-    const kEff = Math.min(Math.max(1, Math.floor(k)), Math.max(1, scene.spectrum.maxK))
-    const outSamples = chooseOutSamples(scene.spectrum.n, kEff)
-    const path = reconstruct(scene.spectrum, kEff, outSamples)
-    const xArms = epicycles(scene.spectrum, 'x', kEff, maxArms)
-    const yArms = epicycles(scene.spectrum, 'y', kEff, maxArms)
-    return { roundIndex, k, kEff, path, xArms, yArms }
-  }
-
-  function getOrCreateRound(roundIndex: number): CachedRound {
-    let entry = roundCache.get(roundIndex)
-    if (!entry) {
-      entry = buildRoundData(roundIndex)
-      roundCache.set(roundIndex, entry)
-    }
-    return entry
-  }
-
-  function evictStaleRounds(currentRoundIndex: number): void {
-    // Enforce "cache current + next round only"
-    for (const key of roundCache.keys()) {
-      if (key !== currentRoundIndex && key !== currentRoundIndex + 1) {
-        roundCache.delete(key)
-      }
-    }
-  }
 
   function ensureTraceSurfaces(width: number, height: number): boolean {
     if (currTraceSurface && prevTraceSurface && surfaceWidth === width && surfaceHeight === height) {
@@ -359,59 +298,35 @@ export function createRenderer(scene: Scene): Renderer {
     return true
   }
 
-  function parseHexColor(hex: string): [number, number, number] {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
-    if (!m) return [154, 154, 154]
-    const v = parseInt(m[1], 16)
-    return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
-  }
+  // End card text and scrims, drawn once per canvas size: their first use can stall
+  // the GPU, so the warm-up pays for it and playback only composites the layer.
+  let endCardSurface: OffscreenSurface | null = null
 
-  function ensureTintedGhost(): OffscreenSurface | null {
-    if (tintedGhostBuilt) return tintedGhostSurface
-    tintedGhostBuilt = true
-
-    const ghost = scene.ghost
-    if (!ghost) return null
-
-    const w = Math.max(1, ghost.width)
-    const h = Math.max(1, ghost.height)
-    const surf = createSurface(w, h)
-    const gCtx = get2DContext(surf)
-    if (!surf || !gCtx) {
-      releaseSurface(surf)
+  function endCardLayer(layout: RenderLayout, k: number): OffscreenSurface | null {
+    if (endCardSurface && endCardSurface.width === layout.width && endCardSurface.height === layout.height) return endCardSurface
+    releaseSurface(endCardSurface)
+    endCardSurface = createSurface(layout.width, layout.height)
+    const cardCtx = get2DContext(endCardSurface)
+    if (!cardCtx) {
+      endCardSurface = null
       return null
     }
+    drawEndCard(cardCtx, layout, scene.theme, k, scene.showEquations, 1)
+    return endCardSurface
+  }
 
-    // Convert luminance -> alpha so lines render as faint theme-colored strokes on
-    // the dark background (like the reference), whatever the source background.
-    gCtx.drawImage(ghost, 0, 0, w, h)
-    try {
-      const img = gCtx.getImageData(0, 0, w, h)
-      const d = img.data
-      let sum = 0
-      for (let i = 0; i < d.length; i += 4) sum += d[i]
-      const darkLines = sum / (d.length / 4) > 127 // light background => dark lines
-      const [tr, tg, tb] = parseHexColor(scene.theme.ghost)
-      for (let i = 0; i < d.length; i += 4) {
-        const lum = d[i] / 255
-        const a = darkLines ? 1 - lum : lum
-        d[i] = tr
-        d[i + 1] = tg
-        d[i + 2] = tb
-        d[i + 3] = Math.round(255 * Math.min(1, Math.max(0, (a - 0.08) / 0.92)))
-      }
-      gCtx.putImageData(img, 0, 0)
-    } catch {
-      // getImageData unavailable (mock ctx): keep plain ghost
+  function ghostSource(ghost: ImageBitmap): CanvasImageSource {
+    if (scene.ghostTinted) return ghost
+    if (!tintedGhostBuilt) {
+      tintedGhostBuilt = true
+      tintedGhostSurface = tintGhost(ghost, scene.theme.ghost)
     }
-
-    tintedGhostSurface = surf
-    return tintedGhostSurface
+    return tintedGhostSurface ?? ghost
   }
 
   function syncAccumulatedTrace(
     frame: FrameInfo,
-    roundData: CachedRound,
+    roundData: PreparedRound,
     layout: RenderLayout,
   ): number {
     const nPts = roundData.path.n
@@ -444,16 +359,9 @@ export function createRenderer(scene: Scene): Renderer {
 
     if (rIdx === activeRoundIndex + 1 && activeRoundIndex >= 0) {
       // Sequential advance to the next round: finish previous round, swap surfaces, clear current.
-      const prevCached = roundCache.get(activeRoundIndex) ?? buildRoundData(activeRoundIndex)
-      if (drawnSampleIdx < prevCached.path.n) {
-        appendTraceSegments(
-          currTraceCtx,
-          prevCached.path,
-          layout,
-          scene.theme.trace,
-          drawnSampleIdx,
-          prevCached.path.n,
-        )
+      const { path } = prepared.rounds[activeRoundIndex]
+      if (drawnSampleIdx < path.n) {
+        appendTraceSegments(currTraceCtx, path, layout, scene.theme.trace, drawnSampleIdx, path.n)
       }
 
       // Swap current -> previous without pixel copy
@@ -487,9 +395,8 @@ export function createRenderer(scene: Scene): Renderer {
     if (rIdx > 0 && frame.phase === 'round') {
       if (prevRoundIndex !== rIdx - 1 || !hasPrevTrace) {
         prevTraceCtx.clearRect(0, 0, surfaceWidth, surfaceHeight)
-        // Build previous round transiently (do not keep in 2-round cache)
-        const prevData = roundCache.get(rIdx - 1) ?? buildRoundData(rIdx - 1)
-        appendTraceSegments(prevTraceCtx, prevData.path, layout, scene.theme.trace, 0, prevData.path.n)
+        const { path } = prepared.rounds[rIdx - 1]
+        appendTraceSegments(prevTraceCtx, path, layout, scene.theme.trace, 0, path.n)
         prevRoundIndex = rIdx - 1
         hasPrevTrace = true
       }
@@ -504,31 +411,14 @@ export function createRenderer(scene: Scene): Renderer {
 
   // Chain placement: fixed per canvas size, from extents that hold for the
   // whole video, so nothing moves between frames or rounds.
-  let extents: { ink: PointPath; x: Extent; y: Extent } | null = null
   let placement: (ChainPlacement & { width: number; height: number }) | null = null
 
   function placementFor(layout: RenderLayout): ChainPlacement {
     if (placement && placement.width === layout.width && placement.height === layout.height) return placement
-    if (!extents) {
-      // Beyond a few thousand harmonics the path moves by well under a pixel.
-      const ks = [...new Set(scene.timeline.harmonics.map((k) => Math.min(Math.max(1, Math.floor(k)), scene.spectrum.maxK, PLACEMENT_MAX_K)))]
-      const pathAt = (k: number): PointPath => reconstruct(scene.spectrum, k, chooseOutSamples(scene.spectrum.n, k))
-      const beyond = ks.filter((k) => k > maxArms)
-      const paths = beyond.map(pathAt)
-      const last = Math.max(1, ...ks)
-      const ink = paths[beyond.indexOf(last)] ?? pathAt(last)
-      const armCount = Math.min(maxArms, last)
-      extents = {
-        ink,
-        x: chainExtent(epicycles(scene.spectrum, 'x', armCount, maxArms), 'x', dcX, paths),
-        y: chainExtent(epicycles(scene.spectrum, 'y', armCount, maxArms), 'y', dcY, paths),
-      }
-    }
-    placement = {
-      ...placeChains(layout, scene.aspect, extents.ink, extents.x, extents.y),
-      width: layout.width,
-      height: layout.height,
-    }
+    const { x, y } = prepared.placementInput
+    const shape = canvasShape(layout.width, layout.height)
+    const solved = prepared.placements.find((s) => s.shape === shape) ?? solvePlacement(shape, prepared.placementInput)
+    placement = { ...applyPlacement(layout, solved, x, y), width: layout.width, height: layout.height }
     return placement
   }
 
@@ -542,10 +432,9 @@ export function createRenderer(scene: Scene): Renderer {
       const base = computeLayout(opts.width, opts.height, scene.aspect, dcX, dcY)
       const chains = placementFor(base)
       const layout: RenderLayout = { ...scaleDrawing(base, chains.drawing), xChainOrigin: chains.x.origin, yChainOrigin: chains.y.origin }
-      const roundData = getOrCreateRound(frame.roundIndex)
+      const roundData = prepared.rounds[frame.roundIndex]
       const hasSurfaces = ensureTraceSurfaces(opts.width, opts.height)
       const targetIdx = syncAccumulatedTrace(frame, roundData, layout)
-      evictStaleRounds(frame.roundIndex)
 
       ctx.save()
 
@@ -555,11 +444,10 @@ export function createRenderer(scene: Scene): Renderer {
 
       // 2. Ghost image (cropped to path bounds rect, tinted gray at ghostOpacity)
       if (scene.showGhost && scene.ghost) {
-        const ghostSource = ensureTintedGhost() ?? scene.ghost
         ctx.save()
         ctx.globalAlpha = scene.theme.ghostOpacity
         ctx.drawImage(
-          ghostSource,
+          ghostSource(scene.ghost),
           layout.drawRect.x,
           layout.drawRect.y,
           layout.drawRect.width,
@@ -659,7 +547,15 @@ export function createRenderer(scene: Scene): Renderer {
         const roundsEnd = totalRounds * scene.timeline.roundSeconds
         const elapsed = Math.max(0, frame.time - roundsEnd)
         const fade = scene.timeline.endCardSeconds > 0 ? Math.min(1, 0.25 + (elapsed / 0.25) * 0.75) : 1
-        drawEndCard(ctx, layout, scene.theme, frame.k, scene.showEquations, fade)
+        const card = endCardLayer(layout, frame.k)
+        if (card) {
+          ctx.save()
+          ctx.globalAlpha = fade
+          ctx.drawImage(card, 0, 0)
+          ctx.restore()
+        } else {
+          drawEndCard(ctx, layout, scene.theme, frame.k, scene.showEquations, fade)
+        }
       }
 
       // 7. Watermark on EVERY frame (including end card) when provided
@@ -672,10 +568,11 @@ export function createRenderer(scene: Scene): Renderer {
 
     dispose(): void {
       disposed = true
-      roundCache.clear()
       releaseSurface(currTraceSurface)
       releaseSurface(prevTraceSurface)
       releaseSurface(tintedGhostSurface)
+      releaseSurface(endCardSurface)
+      endCardSurface = null
       currTraceSurface = null
       currTraceCtx = null
       prevTraceSurface = null

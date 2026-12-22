@@ -1,12 +1,13 @@
 import type { CSSProperties } from 'react'
 import { formatK, formatTime } from '../lib/storage/helpers'
-import type { FrameInfo, Timeline } from '../lib/types'
+import { frameAt } from '../lib/timeline'
+import type { Timeline } from '../lib/types'
+import { usePlaybackTime, type PlaybackClock } from './playbackClock'
 
 interface PlaybackBarProps {
   timeline: Timeline
   duration: number
-  currentTime: number
-  frameInfo: FrameInfo
+  clock: PlaybackClock
   isPlaying: boolean
   disabled: boolean
   onTogglePlay: () => void
@@ -17,14 +18,15 @@ interface PlaybackBarProps {
 export function PlaybackBar({
   timeline,
   duration,
-  currentTime,
-  frameInfo,
+  clock,
   isPlaying,
   disabled,
   onTogglePlay,
   onRestart,
   onSeek,
 }: PlaybackBarProps) {
+  const currentTime = Math.min(duration, usePlaybackTime(clock))
+  const frameInfo = frameAt(timeline, currentTime)
   const fillPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
   const totalRounds = timeline.harmonics.length
 

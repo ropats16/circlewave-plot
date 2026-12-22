@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { circlePath, fixturePath } from '../fixtures'
 import { DEFAULT_KS, MAX_K, type PointPath, type Spectrum } from '../types'
-import { analyze, epicycles, evalAt, harmonicsNeeded, reconstruct, residualAt, samplePathAt } from './index'
+import { analyze, epicycles, errorCurve, evalAt, harmonicsNeeded, reconstruct, residualAt, samplePathAt } from './index'
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -393,5 +393,16 @@ describe('fourier engine', () => {
     expect(analyzeMs).toBeLessThan(300)
     expect(reconstructFullMs).toBeLessThan(150)
     expect(reconstructFoldedMs).toBeLessThan(150)
+  })
+
+  it('errorCurve is the RMS distance of each truncation, and harmonicsNeeded reads it', () => {
+    const path = fixturePath(1024)
+    const s = analyze(path)
+    const curve = errorCurve(s)
+    expect(curve).toHaveLength(s.maxK + 1)
+    for (const k of [1, 8, 50, 300]) expect(curve[k]).toBeCloseTo(rmsError(reconstruct(s, k, 1024), path), 3)
+    const need = harmonicsNeeded(s, 1e-3)
+    expect(curve[need]).toBeLessThanOrEqual(1e-3)
+    expect(curve[need - 1]).toBeGreaterThan(1e-3)
   })
 })

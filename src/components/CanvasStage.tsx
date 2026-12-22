@@ -289,7 +289,7 @@ export function CanvasStage({
 
                 {/* Center status overlay: tracing progress or graceful error */}
                 <div className="relative z-10 my-auto flex flex-col items-center justify-center text-center px-2">
-                  {(status === 'tracing' || status === 'analyzing') && (
+                  {(status === 'tracing' || status === 'analyzing' || status === 'preparing') && (
                     <div
                       role="status"
                       aria-live="polite"

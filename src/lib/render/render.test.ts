@@ -284,6 +284,9 @@ describe('chooseOutSamples & sampleClosedPath', () => {
     expect(chooseOutSamples(262144, 16384)).toBe(65536)
     expect(chooseOutSamples(262144, 65536)).toBe(262144)
     expect(chooseOutSamples(512, 100)).toBe(512)
+    // A short curve needs fewer: 4 per px covered.
+    expect(chooseOutSamples(262144, 65536, 4300)).toBe(32768)
+    expect(chooseOutSamples(262144, 65536, 50000)).toBe(262144)
   })
 
   it('wraps closed path smoothly at t=0 and t=1', () => {
@@ -471,7 +474,7 @@ describe('createRenderer stateful behavior', () => {
     const currRec = offscreenRecorders[0]
     const firstBuildLineTos = currRec.lineToCount
     expect(firstBuildLineTos).toBeGreaterThan(20)
-    // Round 0 itself, plus one-off measurements for chain placement.
+    // Everything is built on creation; no frame reconstructs anything.
     const builds = mockReconstruct.mock.calls.length
 
     // Small forward step to 55% of round 0 -> incremental append ONLY (no clearRect, few lineTos, no re-reconstruct)
@@ -487,15 +490,10 @@ describe('createRenderer stateful behavior', () => {
     renderer.draw(main.ctx, 1.25, opts)
     expect(currRec.clearRectCount).toBeGreaterThan(0)
     expect(currRec.lineToCount).toBeGreaterThan(0)
-    expect(mockReconstruct).toHaveBeenCalledTimes(builds) // Still cached for current round!
+    expect(mockReconstruct).toHaveBeenCalledTimes(builds) 
 
-    // Advance sequentially to round 1 -> only reconstructs round 1 (round 0 still available before eviction)
-    renderer.draw(main.ctx, 6.0, opts)
-    expect(mockReconstruct).toHaveBeenCalledTimes(builds + 1)
-
-    // Advance sequentially to round 2 -> reconstructs round 2, evicts round 0
-    renderer.draw(main.ctx, 11.0, opts)
-    expect(mockReconstruct).toHaveBeenCalledTimes(builds + 2)
+    for (const t of [6, 11, 16, 6]) renderer.draw(main.ctx, t, opts)
+    expect(mockReconstruct).toHaveBeenCalledTimes(builds)
 
     renderer.dispose()
   })
