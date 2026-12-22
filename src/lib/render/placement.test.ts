@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { analyze, epicycles, reconstruct } from '../fourier/index'
 import type { PointPath } from '../types'
 import { evaluateChains, sampleClosedPath } from './epicycles'
-import { computeLayout, scaleDrawing } from './layout'
+import { computeLayout, textStrip } from './layout'
 import type { RenderLayout } from './layout'
 import { chainExtent, placeChains } from './placement'
 
@@ -56,21 +56,19 @@ function setup(d: { path: PointPath; aspect: number }, w: number, h: number) {
   const base = computeLayout(w, h, d.aspect, dcX, dcY)
   const chains = placeChains(base, d.aspect, paths[paths.length - 1], ex, ey)
   const layout: RenderLayout = {
-    ...scaleDrawing(base, chains.drawing),
+    ...base,
     xChainOrigin: chains.x.origin,
     yChainOrigin: chains.y.origin,
   }
-  return { spec, chains, layout, base }
+  return { spec, chains, layout }
 }
 
 describe('placeChains', () => {
   for (const [name, d] of Object.entries(DRAWINGS)) {
     for (const [canvas, w, h] of CANVASES) {
       it(`${name} on ${canvas}: chains stay clear for every t and round`, () => {
-        const { spec, chains, layout, base } = setup(d, w, h)
+        const { spec, chains, layout } = setup(d, w, h)
         const u = layout.unit
-        expect(chains.drawing).toBeGreaterThanOrEqual(0.92)
-        expect(layout.drawRect.width).toBeGreaterThanOrEqual(base.drawRect.width * 0.919)
 
         const boxes = [0, 1].map(() => ({ x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }))
         for (const k of ROUNDS) {
@@ -94,8 +92,6 @@ describe('placeChains', () => {
               grow(c.tip.x, c.tip.y, 0)
               if (c.residual) grow(c.residual.from.x, c.residual.from.y, c.residual.length)
             })
-            if (chains.x.aligned && Math.abs(e.xChain.tip.x - e.pen.x) > 0.5) expect.fail('x tip not above pen')
-            if (chains.y.aligned && Math.abs(e.yChain.tip.y - e.pen.y) > 0.5) expect.fail('y tip not beside pen')
           }
         }
 
@@ -103,10 +99,8 @@ describe('placeChains', () => {
           expect(b.x0).toBeGreaterThan(0.01 * u)
           expect(b.y0).toBeGreaterThan(0.01 * u)
           expect(b.x1).toBeLessThan(w - 0.01 * u)
-          // HUD, round counter and watermark strip.
-          expect(b.y1).toBeLessThan(h - 0.148 * u)
-          // Equations.
-          expect(b.x0 > layout.padX + 0.52 * u || b.y0 > layout.padTop + 0.085 * u).toBe(true)
+          // Circle count and watermark, in every look.
+          expect(b.y1).toBeLessThan(h - textStrip(layout))
           // Big enough to read.
           expect(Math.max(b.x1 - b.x0, b.y1 - b.y0)).toBeGreaterThan(0.12 * u)
           // Off the finished drawing.
@@ -124,13 +118,6 @@ describe('placeChains', () => {
     }
   }
 
-  it('aligns a chain with the pen when there is room for it at drawing scale', () => {
-    const { chains, layout } = setup(DRAWINGS['tall (cross)'], 1920, 1080)
-    expect(chains.y.aligned).toBe(true)
-    expect(chains.y.scale).toBeCloseTo(layout.scale, 6)
-    expect(chains.y.origin.y).toBeCloseTo(layout.center.y + layout.dcY * layout.scale, 6)
-  })
-
   it('places x above and y left of a wide drawing', () => {
     const { chains, layout } = setup(DRAWINGS['wide (hills)'], 1080, 1920)
     expect(chains.x.origin.y).toBeLessThan(layout.drawRect.y)
@@ -144,7 +131,6 @@ describe('placeChains', () => {
         const b = setup(d, pw, ph).chains
         const k = pw / w
         for (const axis of ['x', 'y'] as const) {
-          expect(b[axis].aligned).toBe(a[axis].aligned)
           expect(Math.abs(b[axis].scale - a[axis].scale * k)).toBeLessThan(0.01 * a[axis].scale)
           expect(Math.hypot(b[axis].origin.x - a[axis].origin.x * k, b[axis].origin.y - a[axis].origin.y * k)).toBeLessThan(2)
         }

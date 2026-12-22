@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { circlePath, fixturePath } from '../fixtures'
-import type { Epicycle, PointPath, Scene, Spectrum } from '../types'
-import { DEFAULT_THEME, WATERMARK_TEXT } from '../types'
+import type { Epicycle, LookId, PointPath, Scene, Spectrum } from '../types'
+import { WATERMARK_TEXT } from '../types'
 import {
   chooseOutSamples,
   computeLayout,
@@ -133,7 +133,7 @@ describe('computeLayout', () => {
         expect(layout.drawRect.x + layout.drawRect.width).toBeLessThan(w)
         expect(layout.drawRect.y + layout.drawRect.height).toBeLessThan(h)
 
-        // X-chain sits above drawRect and horizontally aligned with center
+        // Fallback spots: x above drawRect and horizontally aligned with center
         expect(layout.xChainOrigin.y).toBeGreaterThan(0)
         expect(layout.xChainOrigin.y).toBeLessThan(layout.drawRect.y)
         expect(layout.xChainOrigin.x).toBeCloseTo(layout.center.x, 6)
@@ -305,6 +305,7 @@ interface RecordedCtx {
   texts: string[]
   lineToCount: number
   clearRectCount: number
+  arcCount: number
   resetCounts: () => void
 }
 
@@ -312,6 +313,7 @@ function createMockCtx(): RecordedCtx {
   const texts: string[] = []
   let lineToCount = 0
   let clearRectCount = 0
+  let arcCount = 0
 
   const grad = { addColorStop: () => {} }
   const ctx = {
@@ -338,7 +340,19 @@ function createMockCtx(): RecordedCtx {
     lineTo: () => {
       lineToCount++
     },
-    arc: () => {},
+    arc: () => {
+      arcCount++
+    },
+    strokeRect: () => {},
+    rect: () => {},
+    clip: () => {},
+    bezierCurveTo: () => {},
+    quadraticCurveTo: () => {},
+    translate: () => {},
+    rotate: () => {},
+    scale: () => {},
+    createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData: () => {},
     stroke: () => {},
     fill: () => {},
     setLineDash: () => {},
@@ -359,6 +373,9 @@ function createMockCtx(): RecordedCtx {
     },
     get clearRectCount() {
       return clearRectCount
+    },
+    get arcCount() {
+      return arcCount
     },
     resetCounts() {
       texts.length = 0
@@ -381,69 +398,50 @@ describe('createRenderer stateful behavior', () => {
     }
   })
 
-  function makeScene(): Scene {
+  function makeScene(look: LookId = 'glow'): Scene {
     return {
       spectrum: naiveAnalyze(fixturePath(256), 60),
       ghost: null,
       aspect: 0.75,
       timeline: { harmonics: [1, 8, 50], roundSeconds: 5, endCardSeconds: 5 },
-      theme: DEFAULT_THEME,
+      look,
       showGhost: false,
-      showEquations: true,
       maxArms: 16,
     }
   }
 
-  it('draws overlays + watermark on round and endcard frames, and omits watermark when null', () => {
-    const renderer = createRenderer(makeScene())
-    const main = createMockCtx()
+  const LOOK_IDS: LookId[] = ['glow', 'floral', 'graph', 'blueprint']
 
-    // Round 1 frame with watermark
-    const f1 = renderer.draw(main.ctx, 2.5, {
-      width: 1080,
-      height: 1920,
-      purpose: 'export',
-      watermarkText: WATERMARK_TEXT,
-    })
-    expect(f1.phase).toBe('round')
-    expect(f1.roundIndex).toBe(0)
-    expect(main.texts).toContain(WATERMARK_TEXT)
-    expect(main.texts).toContain('H A R M O N I C S')
-    expect(main.texts.some((t) => t.includes('x(t)'))).toBe(true)
+  it('shows the circle count and watermark on every frame of every look, and nothing else', () => {
+    for (const look of LOOK_IDS) {
+      const renderer = createRenderer(makeScene(look))
+      const main = createMockCtx()
+      const opts = { width: 1080, height: 1920, purpose: 'export' as const, watermarkText: WATERMARK_TEXT }
+      for (const [time, count, word] of [[2.5, '1', 'circle'], [7, '8', 'circles'], [15.1, '50', 'circles'], [19.9, '50', 'circles']] as const) {
+        main.resetCounts()
+        renderer.draw(main.ctx, time, opts)
+        expect([...main.texts].sort()).toEqual([count, word, WATERMARK_TEXT].sort())
+      }
+      renderer.dispose()
+      expect(() => renderer.draw(main.ctx, 0, opts)).toThrow()
+    }
+  })
 
-    // End card frame with watermark
-    main.resetCounts()
-    const fEnd = renderer.draw(main.ctx, 16, {
-      width: 1080,
-      height: 1920,
-      purpose: 'export',
-      watermarkText: WATERMARK_TEXT,
-    })
-    expect(fEnd.phase).toBe('endcard')
-    expect(main.texts).toContain('50 CIRCLES.')
-    expect(main.texts).toContain('ONE EQUATION.')
-    expect(main.texts).toContain(WATERMARK_TEXT)
-    expect(main.texts.some((t) => t.includes('x(t)'))).toBe(true)
-
-    // Preview frame with watermarkText: null
-    main.resetCounts()
-    renderer.draw(main.ctx, 16.5, {
-      width: 1080,
-      height: 1920,
-      purpose: 'preview',
-      watermarkText: null,
-    })
-    expect(main.texts).not.toContain(WATERMARK_TEXT)
-
-    renderer.dispose()
-    expect(() =>
-      renderer.draw(main.ctx, 0, {
-        width: 1080,
-        height: 1920,
-        purpose: 'preview',
-        watermarkText: null,
-      }),
-    ).toThrow()
+  it('leaves the finished drawing alone once the circles have faded', () => {
+    for (const look of LOOK_IDS) {
+      const renderer = createRenderer(makeScene(look))
+      const main = createMockCtx()
+      const arcs = (time: number) => {
+        // The first draw may include the backdrop; count on a second one.
+        const before = main.arcCount
+        renderer.draw(main.ctx, time, { width: 1080, height: 1920, purpose: 'preview', watermarkText: null })
+        return main.arcCount - before
+      }
+      expect(arcs(16)).toBeLessThan(arcs(15.3))
+      expect(arcs(16)).toBe(arcs(19))
+      expect(main.texts).not.toContain(WATERMARK_TEXT)
+      renderer.dispose()
+    }
   })
 
   it('appends incrementally on forward frames and rebuilds on backwards seek using offscreen trace canvas', () => {

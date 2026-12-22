@@ -1,4 +1,4 @@
-import { createStore, del, get, set, type UseStore } from 'idb-keyval'
+import { createStore, get, set, type UseStore } from 'idb-keyval'
 import type { AppSettings, StoredImage } from '../types'
 import { sanitizeSettings } from './helpers'
 
@@ -57,10 +57,6 @@ function getStore(): UseStore | null {
     }
   }
   return idbStore
-}
-
-export function isStoragePersistent(): boolean {
-  return !useMemoryFallback && hasIndexedDB()
 }
 
 /** Reset internal in-memory state (useful for tests). */
@@ -149,7 +145,7 @@ async function createThumbnail(blob: Blob): Promise<Blob> {
 
 function assertDestructiveSafe(): void {
   if (degraded) {
-    throw new StorageError('Browser storage stopped responding — your images may still be saved. Reload the page and try again.')
+    throw new StorageError('Browser storage stopped responding, so the picture may still be saved. Reload the page and try again.')
   }
 }
 
@@ -194,7 +190,7 @@ async function writeImagesToStore(images: StoredImage[], strict = false): Promis
     await set(IMAGES_KEY, sorted, store)
   } catch {
     if (strict) {
-      throw new StorageError('Could not delete from browser storage. Please try again.')
+      throw new StorageError('The picture could not be deleted. Please try again.')
     }
     // Retry with fewer entries if quota exceeded, then fall back to memory.
     try {
@@ -240,22 +236,6 @@ export async function deleteImage(id: string): Promise<void> {
     const existing = await readImagesFromStore(true)
     const filtered = existing.filter((item) => item.id !== id)
     await writeImagesToStore(filtered, true)
-  })
-}
-
-/** Remove all locally stored images. */
-export async function clearImages(): Promise<void> {
-  await serialized(async () => {
-    const store = getStore()
-    if (!store) assertDestructiveSafe()
-    if (store) {
-      try {
-        await del(IMAGES_KEY, store)
-      } catch {
-        throw new StorageError('Could not clear browser storage. Please try again.')
-      }
-    }
-    memoryImages = []
   })
 }
 

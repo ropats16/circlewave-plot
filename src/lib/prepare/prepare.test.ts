@@ -7,14 +7,14 @@ import { EXPORT_PX } from '../timeline'
 import { analyzeTrace, prepareRounds } from './index'
 import { runTask, transferables } from './tasks'
 
-const input = () => ({ path: fixturePath(16384), ghost: null, ghostColor: '#9a9a9a' })
+const input = () => ({ path: fixturePath(16384), ghost: null })
 
 describe('analyze task', () => {
   it('returns spectrum, needed harmonics and a ladder that reaches them', () => {
     const a = runTask({ type: 'analyze', ...input() })
     expect(a.spectrum.n).toBe(16384)
     expect(a.autoKs.at(-1)).toBeGreaterThanOrEqual(a.autoK)
-    expect(a.ghostTinted).toBe(false)
+    expect(a.ghostIsMask).toBe(false)
   })
 })
 

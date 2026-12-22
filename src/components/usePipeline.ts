@@ -1,54 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { analyzeTrace, prepareRounds } from '../lib/prepare'
-import { createRenderer } from '../lib/render'
+import { computeLayout, createRenderer, loadLookFont, LOOKS } from '../lib/render'
 import type { Analysis } from '../lib/prepare'
 import type { PreparedScene } from '../lib/render'
-import { chimeTimes, scheduleToHarmonics, totalDuration } from '../lib/timeline'
+import { chimeTimes, createTimeline, totalDuration } from '../lib/timeline'
 import { trace } from '../lib/trace'
 import type {
   AppSettings,
+  Picture,
   Renderer,
   Scene,
-  StoredImage,
-  Timeline,
-  TraceMode,
   TraceResult,
   TraceWarning,
 } from '../lib/types'
-import { DEFAULT_THEME, DEFAULT_TRACE_OPTIONS } from '../lib/types'
+import { DEFAULT_TRACE_OPTIONS, WATERMARK_TEXT } from '../lib/types'
+import { pictureError } from './messages'
 import { createPlaybackClock, type PlaybackClock } from './playbackClock'
 
 export type PipelineStatus = 'idle' | 'tracing' | 'analyzing' | 'preparing' | 'ready' | 'error'
 
-export interface TraceMeta {
-  resolvedMode: Exclude<TraceMode, 'auto'>
-  contourCount: number
-  connectorLengthRatio: number
-}
-
 export interface PipelineState {
   status: PipelineStatus
-  /** Work in progress before playback can start: show `progress` and `stage`. */
+  /** Work in progress before playback can start: show `progress`. */
   loading: boolean
   /** 0..1 over the whole preparation. */
   progress: number
-  stage: string
+  /** Ready to show to the user. */
   error: string | null
   warnings: TraceWarning[]
-  traceMeta: TraceMeta | null
   scene: Scene | null
-  /** Rounds the auto schedule uses for this image. */
-  autoKs: number[] | null
-  timeline: Timeline
   duration: number
   /** Playback position; read it with `usePlaybackTime`. */
   clock: PlaybackClock
   isPlaying: boolean
-  prefersReducedMotion: boolean
-  play: () => void
-  pause: () => void
   togglePlay: () => void
-  restart: () => void
   seek: (seconds: number) => void
   retry: () => void
   registerCanvas: (canvas: HTMLCanvasElement | null) => void
@@ -56,12 +41,12 @@ export interface PipelineState {
 }
 
 const TRACE_DEBOUNCE_MS = 280
-const SCHEDULE_DEBOUNCE_MS = 150
 /** Share of the progress bar taken by tracing, then by analysis and rounds. */
 const TRACE_SHARE = 0.7
 const ROUNDS_SHARE = 0.95
 const MAX_ARMS = 64
-const END_CARD_SECONDS = 5
+/** Placeholder until the image's own rounds are known. */
+const NO_ROUNDS = [1]
 
 function isTouchDevice(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
@@ -137,8 +122,8 @@ function playRoundChime(audioCtxRef: AudioRef, roundIndex: number): void {
 }
 
 /**
- * Draw the end card and the first frame to a scratch canvas and wait until they
- * are rasterized, so their shaders, glyphs and layers exist before playback.
+ * Draw the last and the first frame to a scratch canvas and wait until they
+ * are rasterized, so their shaders, glyphs and backdrop exist before playback.
  */
 async function warmUp(renderer: Renderer, width: number, height: number, duration: number): Promise<void> {
   const scratch = document.createElement('canvas')
@@ -147,7 +132,7 @@ async function warmUp(renderer: Renderer, width: number, height: number, duratio
   const ctx = scratch.getContext('2d')
   if (!ctx) return
   for (const time of [duration, 0]) {
-    renderer.draw(ctx, time, { width, height, purpose: 'preview', watermarkText: null })
+    renderer.draw(ctx, time, { width, height, purpose: 'preview', watermarkText: WATERMARK_TEXT })
     if (typeof createImageBitmap === 'function') (await createImageBitmap(scratch)).close()
   }
   scratch.width = scratch.height = 0
@@ -162,19 +147,15 @@ interface TraceOutput extends Analysis {
 
 interface PreparedOutput {
   source: TraceOutput
-  /** The timeline's harmonics it was built for (same array). */
-  harmonics: number[]
   scene: PreparedScene
 }
 
-export function usePipeline(activeImage: StoredImage | null, settings: AppSettings): PipelineState {
+export function usePipeline(activeImage: Picture | null, settings: AppSettings): PipelineState {
   const [traceStatus, setTraceStatus] = useState<'idle' | 'tracing' | 'analyzing' | 'done' | 'error'>('idle')
   const [progress, setProgress] = useState(0)
-  const [stage, setStage] = useState('')
   const [traceError, setTraceError] = useState<string | null>(null)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [warnings, setWarnings] = useState<TraceWarning[]>([])
-  const [traceMeta, setTraceMeta] = useState<TraceMeta | null>(null)
   const [retryCounter, setRetryCounter] = useState(0)
 
   const [tracedData, setTracedData] = useState<TraceOutput | null>(null)
@@ -201,13 +182,8 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
   }, [])
 
   const validTraced = activeImage && tracedData?.imageId === activeImage.id ? tracedData : null
-  const autoKs = validTraced?.autoKs ?? null
-
-  const harmonics = useMemo(() => scheduleToHarmonics(settings.schedule, autoKs), [settings.schedule, autoKs])
-  const timeline = useMemo<Timeline>(
-    () => ({ harmonics, roundSeconds: settings.roundSeconds, endCardSeconds: END_CARD_SECONDS }),
-    [harmonics, settings.roundSeconds],
-  )
+  const harmonics = validTraced?.autoKs ?? NO_ROUNDS
+  const timeline = useMemo(() => createTimeline(harmonics), [harmonics])
 
   const duration = useMemo(() => totalDuration(timeline), [timeline])
   const chimes = useMemo(() => chimeTimes(timeline), [timeline])
@@ -220,7 +196,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     return () => window.clearTimeout(id)
   }, [activeImageId, settings.sound])
 
-  // Stage 1: Image Blob -> trace -> spectrum, auto schedule and tinted ghost
+  // Stage 1: Image Blob -> trace -> spectrum, rounds and ghost mask
   useEffect(() => {
     if (!activeImage) {
       lastImageIdRef.current = null
@@ -237,7 +213,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     const runPipeline = async () => {
       setTraceStatus('tracing')
       setProgress(0)
-      setStage('Tracing closed contour…')
+      clock.set(0)
       setTraceError(null)
       setRenderError(null)
       setWarnings([])
@@ -256,10 +232,9 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
           activeImage.blob,
           traceOpts,
           controller.signal,
-          (p, s) => {
+          (p) => {
             if (cancelled) return
             setProgress(Math.min(1, Math.max(0, p)) * TRACE_SHARE)
-            if (s) setStage(s)
           },
         )
 
@@ -270,10 +245,9 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
 
         setTraceStatus('analyzing')
         setProgress(TRACE_SHARE)
-        setStage('Computing Fourier spectrum…')
 
         const analysis = await analyzeTrace(
-          { path: result.path, ghost: result.ghost ?? null, ghostColor: DEFAULT_THEME.ghost },
+          { path: result.path, ghost: result.ghost ?? null },
           controller.signal,
         )
 
@@ -283,17 +257,12 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         }
 
         setWarnings(result.warnings)
-        setTraceMeta({
-          resolvedMode: result.mode,
-          contourCount: result.contourCount,
-          connectorLengthRatio: result.connectorLengthRatio,
-        })
         setTracedData((prev) => {
           prev?.ghost?.close()
           return {
             ...analysis,
             imageId: activeImage.id,
-            traceKey: `${settings.trace.mode}:${settings.trace.threshold}:${settings.trace.invert}`,
+            traceKey: makeTraceKey(settings.trace),
             aspect: result.aspect || 1,
           }
         })
@@ -301,10 +270,8 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
       } catch (err) {
         if (cancelled || controller.signal.aborted) return
         if (err instanceof DOMException && err.name === 'AbortError') return
-        const message = err instanceof Error ? err.message : String(err)
         setTraceStatus('error')
-        setTraceError(message)
-        setStage('')
+        setTraceError(pictureError(err))
         setProgress(0)
         setTracedData((prev) => {
           prev?.ghost?.close()
@@ -325,45 +292,35 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     }
   }, [
     activeImage,
-    settings.trace.mode,
-    settings.trace.threshold,
-    settings.trace.invert,
+    settings.trace,
     retryCounter,
+    clock,
   ])
 
-  // Stage 2: spectrum + schedule -> every round and the chain placement
-  const preparingFor = useRef<TraceOutput | null>(null)
+  // Stage 2: spectrum -> every round and the chain placement
   useEffect(() => {
     if (!validTraced) return
-    // Dragging a schedule control changes it many times a second.
-    const delayMs = preparingFor.current === validTraced ? SCHEDULE_DEBOUNCE_MS : 0
-    preparingFor.current = validTraced
     const controller = new AbortController()
     const run = async () => {
       setTraceError(null)
-      setStage('Preparing rounds…')
       setProgress(TRACE_SHARE)
       try {
-        const { spectrum, aspect } = validTraced
-        const scene = await prepareRounds({ spectrum, harmonics, aspect, maxArms: MAX_ARMS }, controller.signal, (p) =>
+        const { spectrum, aspect, autoKs } = validTraced
+        const scene = await prepareRounds({ spectrum, harmonics: autoKs, aspect, maxArms: MAX_ARMS }, controller.signal, (p) =>
           setProgress(TRACE_SHARE + p * (ROUNDS_SHARE - TRACE_SHARE)),
         )
-        if (!controller.signal.aborted) setPrepared({ source: validTraced, harmonics, scene })
+        if (!controller.signal.aborted) setPrepared({ source: validTraced, scene })
       } catch (err) {
         if (controller.signal.aborted) return
-        setTraceError(err instanceof Error ? err.message : String(err))
+        setTraceError(pictureError(err))
         setIsPlaying(false)
       }
     }
-    const timerId = window.setTimeout(() => void run(), delayMs)
-    return () => {
-      window.clearTimeout(timerId)
-      controller.abort()
-    }
-  }, [validTraced, harmonics])
+    void run()
+    return () => controller.abort()
+  }, [validTraced])
 
-  const validPrepared =
-    prepared && prepared.source === validTraced && prepared.harmonics === harmonics ? prepared.scene : null
+  const validPrepared = prepared && prepared.source === validTraced ? prepared.scene : null
 
   // Derived Scene from spectrum + timeline + visual flags
   const scene = useMemo<Scene | null>(() => {
@@ -371,16 +328,15 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     return {
       spectrum: validTraced.spectrum,
       ghost: validTraced.ghost,
-      ghostTinted: validTraced.ghostTinted,
+      ghostIsMask: validTraced.ghostIsMask,
       aspect: validTraced.aspect,
       timeline,
-      theme: DEFAULT_THEME,
+      look: settings.look,
       showGhost: settings.showGhost,
-      showEquations: true,
       maxArms: MAX_ARMS,
       prepared: validPrepared,
     }
-  }, [validTraced, validPrepared, timeline, settings.showGhost])
+  }, [validTraced, validPrepared, timeline, settings.look, settings.showGhost])
 
   const drawCanvasFrame = useCallback((time: number): string | null => {
     const canvas = canvasRef.current
@@ -396,46 +352,54 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         width,
         height,
         purpose: 'preview',
-        watermarkText: null,
+        watermarkText: WATERMARK_TEXT,
       })
       return null
     } catch (err) {
-      return err instanceof Error ? err.message : String(err)
+      return pictureError(err)
     }
   }, [])
 
-  // Stage 3: renderer for the scene, warmed up once per prepared scene, then play
+  // Stage 3: renderer for the scene. A new drawing is warmed up, then plays from
+  // the start; a new look or shape of the same drawing carries on where it was.
   const soundRef = useRef(settings.sound)
   useEffect(() => {
     soundRef.current = settings.sound
   }, [settings.sound])
 
   useEffect(() => {
-    clock.set(0)
     if (!scene) return
     let cancelled = false
+    const isNew = scene.prepared !== warmedRef.current
 
     const start = async () => {
+      await loadLookFont(scene.look)
+      if (cancelled) return
       const renderer = createRenderer(scene)
       rendererRef.current = renderer
-      if (soundRef.current) openAudio(audioCtxRef)
-      const canvas = canvasRef.current
-      if (scene.prepared !== warmedRef.current && canvas && canvas.width > 0) {
-        await warmUp(renderer, canvas.width, canvas.height, totalDuration(scene.timeline))
-        if (cancelled) return
+      const end = totalDuration(scene.timeline)
+      if (isNew) {
+        if (soundRef.current) openAudio(audioCtxRef)
+        const canvas = canvasRef.current
+        if (canvas && canvas.width > 0) {
+          await warmUp(renderer, canvas.width, canvas.height, end)
+          if (cancelled) return
+        }
+        warmedRef.current = scene.prepared ?? null
+        // Without motion, show the finished drawing.
+        clock.set(prefersReducedMotion ? end : 0)
       }
-      warmedRef.current = scene.prepared ?? null
-      const drawErr = drawCanvasFrame(0)
-      if (drawErr) throw new Error(drawErr)
+      const drawErr = drawCanvasFrame(clock.get())
+      setRenderError(drawErr)
+      if (drawErr) setIsPlaying(false)
+      if (drawErr || !isNew) return
       setWarmed(warmedRef.current)
-      setRenderError(null)
       setProgress(1)
-      setStage('Ready')
       setIsPlaying(!prefersReducedMotion)
     }
     start().catch((err: unknown) => {
       if (cancelled) return
-      setRenderError(err instanceof Error ? err.message : String(err))
+      setRenderError(pictureError(err))
       setIsPlaying(false)
     })
 
@@ -464,6 +428,16 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
   const loading = status === 'tracing' || status === 'analyzing' || status === 'preparing'
 
   const error = !activeImage ? null : traceError ?? renderError
+
+  // While a drawing is being prepared, show the empty sheet it will appear on.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const ctx = status === 'ready' ? null : canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    ctx.save()
+    LOOKS[settings.look].backdrop(ctx, computeLayout(canvas.width, canvas.height, 1))
+    ctx.restore()
+  }, [status, settings.look, canvasRevision])
 
   // Redraw canvas when paused and scene or canvas backing store size changes
   useEffect(() => {
@@ -556,14 +530,10 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     setIsPlaying(true)
   }, [loading, duration, unlockAudio, clock])
 
-  const pause = useCallback(() => {
-    setIsPlaying(false)
-  }, [])
-
   const togglePlay = useCallback(() => {
-    if (isPlaying) pause()
+    if (isPlaying) setIsPlaying(false)
     else play()
-  }, [isPlaying, play, pause])
+  }, [isPlaying, play])
 
   const seek = useCallback(
     (seconds: number) => {
@@ -577,13 +547,6 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     },
     [loading, duration, status, drawCanvasFrame, clock],
   )
-
-  const restart = useCallback(() => {
-    if (loading) return
-    unlockAudio()
-    seek(0)
-    if (!prefersReducedMotion) setIsPlaying(true)
-  }, [loading, seek, prefersReducedMotion, unlockAudio])
 
   const retry = useCallback(() => {
     setRetryCounter((c) => c + 1)
@@ -601,22 +564,14 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
   return {
     status,
     loading,
-    progress: activeImage ? progress : 0,
-    stage: activeImage ? stage : '',
+    progress,
     error,
-    warnings: activeImage ? warnings : [],
-    traceMeta: activeImage ? traceMeta : null,
+    warnings,
     scene: activeImage ? scene : null,
-    autoKs,
-    timeline,
     duration,
     clock,
     isPlaying: Boolean(activeImage) && isPlaying,
-    prefersReducedMotion,
-    play,
-    pause,
     togglePlay,
-    restart,
     seek,
     retry,
     registerCanvas,

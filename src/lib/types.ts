@@ -114,9 +114,10 @@ export interface Epicycle {
 // ---------- timeline ----------
 
 export interface Timeline {
-  /** Harmonic count per round, e.g. DEFAULT_KS or [fixedK]. */
+  /** Harmonic count per round (see `autoLadder`). */
   harmonics: number[]
   roundSeconds: number
+  /** How long the finished drawing is held at the end. */
   endCardSeconds: number
 }
 
@@ -134,40 +135,18 @@ export interface FrameInfo {
 
 export type AspectPreset = '9:16' | '1:1' | '16:9'
 
-export interface Theme {
-  background: string
-  ghost: string
-  ghostOpacity: number
-  xChain: string // teal
-  yChain: string // gold
-  trace: string // gold
-  pen: string // white
-  text: string
-  textMuted: string
-}
-
-export const DEFAULT_THEME: Theme = {
-  background: '#000000',
-  ghost: '#9a9a9a',
-  ghostOpacity: 0.35,
-  xChain: '#3fd0c4',
-  yChain: '#e0b34a',
-  trace: '#e8b84a',
-  pen: '#ffffff',
-  text: '#ffffff',
-  textMuted: '#8a8a8a',
-}
+/** How the video and the app look (see src/lib/render/looks). */
+export type LookId = 'glow' | 'floral' | 'graph' | 'blueprint'
 
 export interface Scene {
   spectrum: Spectrum
   ghost: ImageBitmap | null
-  /** True when `ghost` is already line-on-transparent in the theme's ghost color. */
-  ghostTinted?: boolean
+  /** True when `ghost` is already white lines on transparent. */
+  ghostIsMask?: boolean
   aspect: number
   timeline: Timeline
-  theme: Theme
+  look: LookId
   showGhost: boolean
-  showEquations: boolean
   /** Max epicycles drawn per chain; remainder drawn as one faint residual arm
    *  so chain tips always project exactly onto the pen. Default 64. */
   maxArms: number
@@ -230,24 +209,22 @@ export interface StoredImage {
   thumbnail: Blob
 }
 
-export type HarmonicSchedule =
-  | { kind: 'auto' } // adaptive to spectrum (default)
-  | { kind: 'preset' } // DEFAULT_KS
-  | { kind: 'custom'; ks: number[] }
-  | { kind: 'fixed'; k: number }
+/** A picture on screen: one of the user's or a bundled sample. */
+export type Picture = Pick<StoredImage, 'id' | 'name' | 'blob'>
 
 export interface AppSettings {
-  schedule: HarmonicSchedule
-  trace: Pick<TraceOptions, 'mode' | 'threshold' | 'invert'>
+  look: LookId
   aspect: AspectPreset
-  roundSeconds: number
   showGhost: boolean
   sound: boolean
+  /** Picture to open next time; null for the first sample. */
+  pictureId: string | null
+  /** Trace fixes for that picture. */
+  trace: Pick<TraceOptions, 'mode' | 'threshold' | 'invert'>
 }
 
 // ---------- constants ----------
 
-export const DEFAULT_KS = [1, 3, 8, 20, 50, 128, 320, 1024, 4096, 16384, 65536]
 export const MAX_K = 65536
 export const WATERMARK_TEXT = 'aibuildspace.com'
 export const CREATOR_HANDLE = '@leonardodavinci.si'

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { circlePath, fixturePath } from '../fixtures'
-import { DEFAULT_KS, MAX_K, type PointPath, type Spectrum } from '../types'
+import { MAX_K, type PointPath, type Spectrum } from '../types'
 import { analyze, epicycles, errorCurve, evalAt, harmonicsNeeded, reconstruct, residualAt, samplePathAt } from './index'
+
+const KS = [1, 3, 8, 20, 50, 128, 320, 1024, 4096, 16384, 65536]
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -256,13 +258,13 @@ describe('fourier engine', () => {
     }
   })
 
-  it('RMS error is monotonically non-increasing over DEFAULT_KS on fixturePath()', () => {
+  it('RMS error is monotonically non-increasing over KS on fixturePath()', () => {
     const path = fixturePath()
     const s = analyze(path)
 
     let prevRms = Number.POSITIVE_INFINITY
     const errors: number[] = []
-    for (const k of DEFAULT_KS) {
+    for (const k of KS) {
       const rec = reconstruct(s, k, path.n)
       const err = rmsError(rec, path)
       errors.push(err)

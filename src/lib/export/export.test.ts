@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { chimeTimes } from '../timeline'
 import type { ExportSettings, Scene, Spectrum } from '../types'
-import { DEFAULT_KS, DEFAULT_THEME, WATERMARK_TEXT } from '../types'
+import { WATERMARK_TEXT } from '../types'
 import {
   CHIME_PARTIALS,
   exportVideo,
@@ -10,6 +10,8 @@ import {
   selectMediaRecorderMimeType,
   validateExportSettings,
 } from './index'
+
+const KS = [1, 3, 8, 20, 50, 128, 320, 1024, 4096, 16384, 65536]
 
 function makeDummyScene(): Scene {
   const spectrum: Spectrum = {
@@ -24,10 +26,9 @@ function makeDummyScene(): Scene {
     spectrum,
     ghost: null,
     aspect: 1,
-    timeline: { harmonics: DEFAULT_KS, roundSeconds: 5, endCardSeconds: 5 },
-    theme: DEFAULT_THEME,
+    timeline: { harmonics: KS, roundSeconds: 5, endCardSeconds: 5 },
+    look: 'glow',
     showGhost: false,
-    showEquations: true,
     maxArms: 64,
   }
 }
@@ -98,7 +99,7 @@ describe('selectMediaRecorderMimeType', () => {
 
 describe('chime synthesis schedule & headroom', () => {
   it('schedules all 11 chimes for default 60s timeline', () => {
-    const tl = { harmonics: DEFAULT_KS, roundSeconds: 5, endCardSeconds: 5 }
+    const tl = { harmonics: KS, roundSeconds: 5, endCardSeconds: 5 }
     const times = getChimeTimesInBounds(tl)
     expect(times).toHaveLength(11)
     expect(times).toEqual(chimeTimes(tl))

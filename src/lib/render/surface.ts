@@ -1,7 +1,5 @@
-import type { Canvas2DContext } from './overlays'
-
+export type Canvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 export type OffscreenSurface = OffscreenCanvas | HTMLCanvasElement
-
 export function createSurface(width: number, height: number): OffscreenSurface | null {
   if (typeof OffscreenCanvas !== 'undefined') {
     return new OffscreenCanvas(width, height)
