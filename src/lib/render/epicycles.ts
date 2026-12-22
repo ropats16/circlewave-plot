@@ -170,13 +170,6 @@ export function evaluateChain(
   }
 }
 
-/** Scale (px per normalized unit) that fits a chain whose radii sum to
- *  `radiusSum` inside `radiusBudget`, never larger than the drawing scale. */
-export function chainScaleFor(drawScale: number, radiusBudget: number, radiusSum: number): number {
-  if (!(radiusSum > 0)) return drawScale
-  return Math.min(drawScale, radiusBudget / radiusSum)
-}
-
 /**
  * Evaluate both X-chain and Y-chain and pen position in screen pixels.
  *
