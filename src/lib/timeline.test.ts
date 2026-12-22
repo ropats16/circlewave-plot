@@ -3,7 +3,7 @@ import { autoLadder, chimeTimes, createTimeline, EXPORT_PX, frameAt, MAX_AUTO_RO
 import { MAX_K } from './types'
 
 const KS = [1, 3, 8, 20, 50, 128, 320, 1024, 4096, 16384, 65536]
-const tl = { harmonics: KS, roundSeconds: 5, endCardSeconds: 5 }
+const tl = { harmonics: KS, roundSeconds: KS.map(() => 5), endCardSeconds: 5 }
 
 describe('timeline', () => {
   it('adds up rounds and end', () => expect(totalDuration(tl)).toBe(60))
@@ -11,6 +11,14 @@ describe('timeline', () => {
     expect(frameAt(tl, 0)).toMatchObject({ phase: 'round', roundIndex: 0, k: 1, progress: 0 })
     expect(frameAt(tl, 7.5)).toMatchObject({ roundIndex: 1, k: 3, progress: 0.5 })
     expect(frameAt(tl, 55)).toMatchObject({ phase: 'endcard', roundIndex: 10, k: 65536 })
+  })
+  it('follows rounds of different lengths', () => {
+    const uneven = { harmonics: [1, 5, 80], roundSeconds: [2, 3, 5], endCardSeconds: 3 }
+    expect(chimeTimes(uneven)).toEqual([2, 5, 10])
+    expect(totalDuration(uneven)).toBe(13)
+    expect(frameAt(uneven, 2)).toMatchObject({ roundIndex: 1, k: 5, progress: 0 })
+    expect(frameAt(uneven, 7.5)).toMatchObject({ roundIndex: 2, k: 80, progress: 0.5 })
+    expect(frameAt(uneven, 10)).toMatchObject({ phase: 'endcard', roundIndex: 2, progress: 1 })
   })
   it('chimes at each round end', () => expect(chimeTimes(tl)).toHaveLength(11))
 })
@@ -26,7 +34,25 @@ describe('autoLadder', () => {
     const many = autoLadder(complex, 21000)
     expect(few.length).toBeLessThan(many.length)
     expect(many.length).toBeLessThanOrEqual(MAX_AUTO_ROUNDS)
-    expect(totalDuration(createTimeline(many))).toBeLessThanOrEqual(60)
+    expect(totalDuration(createTimeline(many))).toBeLessThanOrEqual(41)
+  })
+
+  it('shows a recognisable picture within 10 seconds, then slows down', () => {
+    for (const [c, need] of [[simple, 400], [complex, 21000]] as const) {
+      const tl = createTimeline(autoLadder(c, need))
+      const known = tl.harmonics.findIndex((k) => c[k] * EXPORT_PX <= 22)
+      expect(chimeTimes(tl)[known]).toBeLessThanOrEqual(10)
+      expect(tl.roundSeconds).toEqual([...tl.roundSeconds].sort((a, b) => a - b))
+      expect(tl.roundSeconds[0]).toBeGreaterThanOrEqual(2)
+    }
+  })
+
+  it('gives every number of rounds a sensible length', () => {
+    for (let n = 1; n <= MAX_AUTO_ROUNDS; n++) {
+      const { roundSeconds } = createTimeline(KS.slice(0, n))
+      expect(roundSeconds).toHaveLength(n)
+      for (const s of roundSeconds) expect(s >= 2 && s <= 6).toBe(true)
+    }
   })
 
   it('always ends at the needed count or above, whatever the curve', () => {

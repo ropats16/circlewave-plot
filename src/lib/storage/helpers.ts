@@ -24,6 +24,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   look: 'glow',
   aspect: '9:16',
   showGhost: false,
+  showEquation: true,
   sound: true,
   pictureId: null,
   trace: DEFAULT_TRACE_FIX,
@@ -133,13 +134,13 @@ export function formatTime(seconds: number): string {
 }
 
 const VALID_ASPECTS = new Set<AspectPreset>(['9:16', '1:1', '16:9'])
-const VALID_LOOKS = new Set<LookId>(['glow', 'floral', 'graph', 'blueprint'])
+const VALID_LOOKS = new Set<LookId>(['glow', 'sakura', 'graph', 'blueprint'])
 const VALID_MODES = new Set<TraceMode>(['auto', 'lineart', 'photo'])
 
 /**
  * Settings from storage, whatever wrote them: bad or missing fields fall back to
  * defaults. Records from before looks existed also drop `showGhost`, which was on
- * by default then.
+ * by default then. `floral` is what `sakura` was called before.
  */
 export function sanitizeSettings(raw: unknown): AppSettings {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -150,9 +151,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
   const { threshold } = trace
 
   return {
-    look: oneOf(VALID_LOOKS, obj.look, d.look),
+    look: obj.look === 'floral' ? 'sakura' : oneOf(VALID_LOOKS, obj.look, d.look),
     aspect: oneOf(VALID_ASPECTS, obj.aspect, d.aspect),
     showGhost: 'look' in obj ? bool(obj.showGhost, d.showGhost) : d.showGhost,
+    showEquation: bool(obj.showEquation, d.showEquation),
     sound: bool(obj.sound, d.sound),
     pictureId: typeof obj.pictureId === 'string' ? obj.pictureId : null,
     trace: {

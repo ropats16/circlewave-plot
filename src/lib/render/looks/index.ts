@@ -1,13 +1,13 @@
 import type { LookId } from '../../types'
 import { blueprint } from './blueprint'
-import { floral } from './floral'
 import { glow } from './glow'
 import { graph } from './graph'
 import type { Look } from './look'
+import { sakura } from './sakura'
 
 export type { Look, Machine, Stage } from './look'
 
-export const LOOKS: Record<LookId, Look> = { glow, floral, graph, blueprint }
+export const LOOKS: Record<LookId, Look> = { glow, sakura, graph, blueprint }
 
 const FONT_TIMEOUT_MS = 3000
 

@@ -116,7 +116,8 @@ export interface Epicycle {
 export interface Timeline {
   /** Harmonic count per round (see `autoLadder`). */
   harmonics: number[]
-  roundSeconds: number
+  /** Length of each round, one per entry of `harmonics`. */
+  roundSeconds: number[]
   /** How long the finished drawing is held at the end. */
   endCardSeconds: number
 }
@@ -136,7 +137,7 @@ export interface FrameInfo {
 export type AspectPreset = '9:16' | '1:1' | '16:9'
 
 /** How the video and the app look (see src/lib/render/looks). */
-export type LookId = 'glow' | 'floral' | 'graph' | 'blueprint'
+export type LookId = 'glow' | 'sakura' | 'graph' | 'blueprint'
 
 export interface Scene {
   spectrum: Spectrum
@@ -147,6 +148,8 @@ export interface Scene {
   timeline: Timeline
   look: LookId
   showGhost: boolean
+  /** Faint x(t), y(t) of this picture on the video. */
+  showEquation: boolean
   /** Max epicycles drawn per chain; remainder drawn as one faint residual arm
    *  so chain tips always project exactly onto the pen. Default 64. */
   maxArms: number
@@ -216,6 +219,7 @@ export interface AppSettings {
   look: LookId
   aspect: AspectPreset
   showGhost: boolean
+  showEquation: boolean
   sound: boolean
   /** Picture to open next time; null for the first sample. */
   pictureId: string | null

@@ -1,6 +1,6 @@
 # CircleWave
 
-Add a picture → it's traced into one closed path → redrawn by turning circles (Fourier epicycles), round after round → save a watermarked video. Four looks: Glow, Floral, Graph, Blueprint.
+Add a picture → it's traced into one closed path → redrawn by turning circles (Fourier epicycles), round after round → save a watermarked video. Four looks: Glow, Sakura, Graph, Blueprint.
 
 Live: https://circlewave.aibuildspace.com
 
@@ -12,7 +12,7 @@ Inspired by the Fourier epicycle reels of [@leonardodavinci.si](https://www.inst
 
 - Great Wave: after Hokusai, public domain, via Wikimedia Commons
 - Mona Lisa: after Leonardo da Vinci, public domain, via Wikimedia Commons
-- Nataraja: after Cleveland Museum of Art 1930.331, CC0
+- Nataraja: after The Metropolitan Museum of Art 1987.80.1, public domain
 - Taj Mahal, Eiffel Tower: drawn for this project
 
 ## Dev

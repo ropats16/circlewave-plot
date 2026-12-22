@@ -26,9 +26,10 @@ function makeDummyScene(): Scene {
     spectrum,
     ghost: null,
     aspect: 1,
-    timeline: { harmonics: KS, roundSeconds: 5, endCardSeconds: 5 },
+    timeline: { harmonics: KS, roundSeconds: KS.map(() => 5), endCardSeconds: 5 },
     look: 'glow',
     showGhost: false,
+    showEquation: true,
     maxArms: 64,
   }
 }
@@ -99,14 +100,14 @@ describe('selectMediaRecorderMimeType', () => {
 
 describe('chime synthesis schedule & headroom', () => {
   it('schedules all 11 chimes for default 60s timeline', () => {
-    const tl = { harmonics: KS, roundSeconds: 5, endCardSeconds: 5 }
+    const tl = { harmonics: KS, roundSeconds: KS.map(() => 5), endCardSeconds: 5 }
     const times = getChimeTimesInBounds(tl)
     expect(times).toHaveLength(11)
     expect(times).toEqual(chimeTimes(tl))
   })
 
   it('drops chimes at or beyond totalDuration when endCardSeconds is 0', () => {
-    const tl = { harmonics: [1, 3, 8], roundSeconds: 5, endCardSeconds: 0 }
+    const tl = { harmonics: [1, 3, 8], roundSeconds: [5, 5, 5], endCardSeconds: 0 }
     const times = getChimeTimesInBounds(tl)
     expect(times).toEqual([5, 10])
   })

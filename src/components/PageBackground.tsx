@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { LOOKS } from '../lib/render'
 import type { AspectPreset, LookId } from '../lib/types'
+import { Petals } from './Petals'
 
 const MAX_DPR = 1.5
 const RESIZE_DELAY_MS = 120
@@ -39,5 +40,10 @@ export function PageBackground({ look, aspect }: { look: LookId; aspect: AspectP
     }
   }, [look, aspect])
 
-  return <canvas ref={ref} className="page-background" aria-hidden="true" />
+  return (
+    <>
+      <canvas ref={ref} className="page-background" aria-hidden="true" />
+      {look === 'sakura' && <Petals />}
+    </>
+  )
 }

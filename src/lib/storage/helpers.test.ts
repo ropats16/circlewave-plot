@@ -92,14 +92,20 @@ describe('sanitizeSettings', () => {
       look: 'glow',
       aspect: '1:1',
       showGhost: false,
+      showEquation: true,
       sound: false,
       pictureId: null,
       trace: { mode: 'photo', threshold: 0.95, invert: true },
     })
   })
 
+  it('maps the old Floral look to Sakura, keeping the rest', () => {
+    const old = { ...DEFAULT_APP_SETTINGS, look: 'floral', aspect: '16:9', showGhost: true, showEquation: undefined }
+    expect(sanitizeSettings(old)).toEqual({ ...old, look: 'sakura', showEquation: true })
+  })
+
   it('keeps current settings as they are', () => {
-    const now = { ...DEFAULT_APP_SETTINGS, look: 'graph' as const, showGhost: true, pictureId: 'sample:lotus' }
+    const now = { ...DEFAULT_APP_SETTINGS, look: 'graph' as const, showGhost: true, showEquation: false, pictureId: 'sample:lotus' }
     expect(sanitizeSettings(now)).toEqual(now)
   })
 })

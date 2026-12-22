@@ -4,7 +4,7 @@
  * Draws from a prepared scene (see `prepareScene`), so no frame does Fourier work.
  */
 
-import { frameAt } from '../timeline'
+import { frameAt, roundsEnd } from '../timeline'
 import type { FrameInfo, PointPath, Renderer, RenderOptions, Scene } from '../types'
 import { createBloom } from './bloom'
 import type { Bloom, Bounds } from './bloom'
@@ -20,7 +20,7 @@ import { prepareScene } from './prepare'
 import type { PreparedRound } from './prepare'
 import { createSurface, get2DContext, releaseSurface } from './surface'
 import type { Canvas2DContext, OffscreenSurface } from './surface'
-import { drawText } from './text'
+import { createText } from './text'
 
 export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2 } from './layout'
 export type { Point2D, Rect, RenderLayout } from './layout'
@@ -90,6 +90,8 @@ export function createRenderer(scene: Scene): Renderer {
   const dcY = scene.spectrum.ay[0] ?? 0
 
   const prepared = scene.prepared ?? prepareScene(scene.spectrum, scene.timeline.harmonics, scene.aspect, maxArms)
+
+  const drawText = createText(scene, look)
 
   // Offscreen accumulated-trace canvases (current round & completed previous round).
   let currTraceSurface: OffscreenSurface | null = null
@@ -314,6 +316,12 @@ export function createRenderer(scene: Scene): Renderer {
       ctx.save()
       drawBackdrop(ctx, layout)
 
+      if (look.drift) {
+        ctx.save()
+        look.drift(ctx, layout, frame.time)
+        ctx.restore()
+      }
+
       if (hasSurfaces && currTraceSurface) {
         const old = look.previous * (1 - frame.progress * 1.1)
         if (frame.phase === 'round' && hasPrevTrace && prevTraceSurface && old > 0) {
@@ -332,7 +340,7 @@ export function createRenderer(scene: Scene): Renderer {
       }
 
       // The circles, until they fade after the last round.
-      const sinceEnd = frame.phase === 'endcard' ? frame.time - scene.timeline.harmonics.length * scene.timeline.roundSeconds : 0
+      const sinceEnd = frame.phase === 'endcard' ? frame.time - roundsEnd(scene.timeline) : 0
       const visible = Math.max(0, 1 - sinceEnd / FADE_SECONDS)
       if (visible > 0) {
         // When every harmonic has an arm, the pen is their exact sum; otherwise it is
@@ -389,8 +397,8 @@ export function createRenderer(scene: Scene): Renderer {
         ctx.restore()
       }
 
-      // Count and watermark on every frame.
-      drawText(ctx, layout, look, frame.k, opts.watermarkText)
+      // Count, equation and watermark on every frame.
+      drawText(ctx, layout, frame.k, roundData, opts.watermarkText)
 
       ctx.restore()
 

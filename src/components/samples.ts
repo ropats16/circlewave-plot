@@ -25,6 +25,8 @@ export const SAMPLES: Sample[] = [
   sample('nataraja', 'Nataraja'),
 ]
 
+export const isSample = (id: string): boolean => SAMPLES.some((s) => s.id === id)
+
 const loaded = new Map<string, Picture>()
 
 /** Fetch a sample once. It is never stored with the user's pictures. */
