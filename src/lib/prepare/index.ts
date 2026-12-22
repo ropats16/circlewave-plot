@@ -46,7 +46,7 @@ function run<T extends Task>(
   })
 }
 
-/** Spectrum, auto schedule and tinted ghost. Takes over `path` and `ghost`. */
+/** Spectrum, auto schedule and ghost mask. Takes over `path` and `ghost`. */
 export function analyzeTrace(input: Omit<AnalyzeTask, 'type'>, signal?: AbortSignal): Promise<Analysis> {
   const transfer: Transferable[] = [input.path.xy.buffer as ArrayBuffer]
   if (input.ghost) transfer.push(input.ghost)

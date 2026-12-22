@@ -1,65 +1,24 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   buildExportFilename,
+  chooseResolution,
   computeExportDimensions,
   DEFAULT_APP_SETTINGS,
   formatTime,
-  getScheduleLabel,
-  kToLogSlider,
-  LOG_SLIDER_MAX,
-  logSliderToK,
   MAX_UPLOAD_BYTES,
-  parseCustomSchedule,
   sanitizeSettings,
   slugifyFilenamePart,
+  stepDetail,
   validateUploadFile,
 } from './helpers'
 import {
   _resetMemoryStorageForTests,
-  clearImages,
   deleteImage,
   listImages,
   loadSettings,
   saveImage,
   saveSettings,
 } from './index'
-
-describe('parseCustomSchedule', () => {
-  it('parses, deduplicates, and sorts valid harmonic counts', () => {
-    expect(parseCustomSchedule('50, 1, 10, 50, 65536')).toEqual({
-      ks: [1, 10, 50, 65536],
-      error: null,
-    })
-  })
-
-  it('rejects empty input', () => {
-    expect(parseCustomSchedule('   ')).toMatchObject({ ks: [] })
-    expect(parseCustomSchedule('   ').error).toBeTruthy()
-  })
-
-  it('rejects non-integers and out-of-range values', () => {
-    expect(parseCustomSchedule('1, 0, 5').error).toContain('out of range')
-    expect(parseCustomSchedule('1, 70000').error).toContain('out of range')
-    expect(parseCustomSchedule('1, abc, 5').error).toContain('valid whole number')
-    expect(parseCustomSchedule('1.5, 4').error).toContain('valid whole number')
-  })
-})
-
-describe('logarithmic fixed-k slider mapping', () => {
-  it('maps exact endpoints 1 and 65536', () => {
-    expect(kToLogSlider(1)).toBe(0)
-    expect(logSliderToK(0)).toBe(1)
-    expect(kToLogSlider(65536)).toBe(LOG_SLIDER_MAX)
-    expect(logSliderToK(LOG_SLIDER_MAX)).toBe(65536)
-  })
-
-  it('is monotonic and approximates geometric midpoint (256) at 500', () => {
-    expect(logSliderToK(500)).toBe(256)
-    expect(kToLogSlider(256)).toBe(500)
-    expect(logSliderToK(250)).toBeLessThan(logSliderToK(500))
-    expect(logSliderToK(500)).toBeLessThan(logSliderToK(750))
-  })
-})
 
 describe('validateUploadFile', () => {
   it('accepts valid image types within 20 MB', () => {
@@ -94,8 +53,15 @@ describe('export helpers', () => {
 
   it('builds sanitized export filenames', () => {
     expect(slugifyFilenamePart('My Sketch (Final).png')).toBe('my-sketch-final')
-    expect(buildExportFilename('Lotus Flower.svg', [1, 3, 65536], 'mp4')).toBe('circlewave-lotus-flower-65536.mp4')
-    expect(buildExportFilename('bird.png', [128], 'webm')).toBe('circlewave-bird-128.webm')
+    expect(buildExportFilename('Lotus Flower.svg', 'mp4')).toBe('circlewave-lotus-flower.mp4')
+    expect(buildExportFilename('bird.png', 'webm')).toBe('circlewave-bird.webm')
+  })
+
+  it('saves in full HD unless the device would struggle', () => {
+    expect(chooseResolution({ hasVideoEncoder: true })).toBe('1080p')
+    expect(chooseResolution({ hasVideoEncoder: true, memoryGB: 8 })).toBe('1080p')
+    expect(chooseResolution({ hasVideoEncoder: true, memoryGB: 2 })).toBe('720p')
+    expect(chooseResolution({ hasVideoEncoder: false, memoryGB: 8 })).toBe('720p')
   })
 
   it('formats durations cleanly', () => {
@@ -107,49 +73,48 @@ describe('export helpers', () => {
 })
 
 describe('sanitizeSettings', () => {
-  it('fills defaults for missing or malformed fields', () => {
-    expect(DEFAULT_APP_SETTINGS.schedule).toEqual({ kind: 'auto' })
-    expect(sanitizeSettings(null)).toEqual(DEFAULT_APP_SETTINGS)
-    const sanitized = sanitizeSettings({
-      schedule: { kind: 'fixed', k: 999999 },
-      trace: { mode: 'invalid', threshold: 2.5, invert: true },
-      aspect: '4:3',
-      roundSeconds: 0.2,
-      showGhost: false,
-      sound: false,
-    })
-    expect(sanitized.schedule).toEqual({ kind: 'fixed', k: 65536 })
-    expect(sanitized.trace).toEqual({ mode: 'auto', threshold: 0.95, invert: true })
-    expect(sanitized.aspect).toBe('9:16')
-    expect(sanitized.roundSeconds).toBe(1)
-    expect(sanitized.showGhost).toBe(false)
-    expect(sanitized.sound).toBe(false)
+  it('fills defaults for missing or malformed records', () => {
+    for (const bad of [null, undefined, 'x', 5, [], {}, { trace: null, look: 'neon', aspect: '4:3', sound: 1, pictureId: 7 }]) {
+      expect(sanitizeSettings(bad)).toEqual(DEFAULT_APP_SETTINGS)
+    }
   })
 
-  it('loads legacy schedule kinds and safely migrates unknown kinds to auto', () => {
-    expect(sanitizeSettings({ schedule: { kind: 'preset' } }).schedule).toEqual({ kind: 'preset' })
-    expect(sanitizeSettings({ schedule: { kind: 'auto' } }).schedule).toEqual({ kind: 'auto' })
-    expect(sanitizeSettings({ schedule: { kind: 'custom', ks: [10, 2, 10] } }).schedule).toEqual({
-      kind: 'custom',
-      ks: [2, 10],
+  it('loads settings saved before looks existed', () => {
+    const old = {
+      schedule: { kind: 'fixed', k: 256 },
+      trace: { mode: 'photo', threshold: 2.5, invert: true },
+      aspect: '1:1',
+      roundSeconds: 9,
+      showGhost: true,
+      sound: false,
+    }
+    expect(sanitizeSettings(old)).toEqual({
+      look: 'glow',
+      aspect: '1:1',
+      showGhost: false,
+      sound: false,
+      pictureId: null,
+      trace: { mode: 'photo', threshold: 0.95, invert: true },
     })
-    expect(sanitizeSettings({ schedule: { kind: 'unknown-legacy' } }).schedule).toEqual({
-      kind: 'auto',
-    })
-    expect(sanitizeSettings({ schedule: { kind: 'custom', ks: [] } }).schedule).toEqual({
-      kind: 'auto',
-    })
+  })
+
+  it('keeps current settings as they are', () => {
+    const now = { ...DEFAULT_APP_SETTINGS, look: 'graph' as const, showGhost: true, pictureId: 'sample:lotus' }
+    expect(sanitizeSettings(now)).toEqual(now)
   })
 })
 
-describe('getScheduleLabel', () => {
-  it('formats auto, reference, custom, and fixed labels', () => {
-    expect(getScheduleLabel({ kind: 'auto' })).toBe('Auto · adapts to image')
-    expect(getScheduleLabel({ kind: 'auto' }, [1, 2, 5, 8, 15, 30, 80, 128, 320, 1024])).toBe(
-      'Auto · 1 → 1,024 (10 rounds)',
-    )
-    expect(getScheduleLabel({ kind: 'preset' })).toBe('Reference 1 → 65,536 (11 rounds)')
-    expect(getScheduleLabel({ kind: 'fixed', k: 256 })).toBe('Fixed K = 256')
+describe('stepDetail', () => {
+  it('steps the threshold and stops at both ends', () => {
+    expect(stepDetail(0.5, 1)).toBeCloseTo(0.35)
+    expect(stepDetail(0.5, -1)).toBeCloseTo(0.65)
+    for (const step of [1, -1] as const) {
+      let t: number | null = 0.5
+      const seen = [t]
+      while ((t = stepDetail(t, step)) !== null) seen.push(t)
+      expect(seen.length).toBeGreaterThan(3)
+      expect(seen.at(-1)).toBeCloseTo(step === 1 ? 0.05 : 0.95)
+    }
   })
 })
 
@@ -158,7 +123,7 @@ describe('storage memory fallback (node env without IndexedDB)', () => {
     _resetMemoryStorageForTests()
   })
 
-  it('saves, lists, deletes, and clears images without IndexedDB', async () => {
+  it('saves, lists and deletes images without IndexedDB', async () => {
     const file = new File(['<svg></svg>'], 'test.svg', { type: 'image/svg+xml' })
     const saved = await saveImage(file)
     expect(saved.name).toBe('test.svg')
@@ -170,15 +135,11 @@ describe('storage memory fallback (node env without IndexedDB)', () => {
 
     await deleteImage(saved.id)
     expect(await listImages()).toHaveLength(0)
-
-    await saveImage(file)
-    await clearImages()
-    expect(await listImages()).toHaveLength(0)
   })
 
   it('persists and loads settings in fallback memory', async () => {
     expect(await loadSettings()).toBeNull()
-    const custom = { ...DEFAULT_APP_SETTINGS, aspect: '1:1' as const, showGhost: false }
+    const custom = { ...DEFAULT_APP_SETTINGS, aspect: '1:1' as const, showGhost: true }
     await saveSettings(custom)
     expect(await loadSettings()).toEqual(custom)
   })

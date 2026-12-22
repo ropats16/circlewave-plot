@@ -5,6 +5,7 @@
 import { epicycles, reconstruct } from '../fourier/index'
 import { EXPORT_PX } from '../timeline'
 import type { Epicycle, PointPath, Spectrum } from '../types'
+import { strokeSpacing } from './density'
 import { chooseOutSamples } from './layout'
 import { CANVAS_SHAPES, chainExtent, solvePlacement } from './placement'
 import type { PlacementInput, SolvedPlacement } from './placement'
@@ -23,6 +24,8 @@ export interface PreparedScene {
   placementInput: PlacementInput
   /** One per entry of `CANVAS_SHAPES`. */
   placements: SolvedPlacement[]
+  /** Distance between strokes in the busy parts (see `strokeSpacing`). */
+  spacing: number
 }
 
 /** Harmonics used to measure ink and chain extents for placement: beyond a few
@@ -85,5 +88,5 @@ export function prepareScene(
     step()
     return solved
   })
-  return { rounds, placementInput, placements }
+  return { rounds, placementInput, placements, spacing: strokeSpacing(placementInput.ink) }
 }

@@ -12,9 +12,9 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@fontsource/cormorant-garamond": "^5.3.1",
-    "@fontsource/dm-sans": "^5.3.1",
-    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/instrument-sans": "^5.3.1",
+    "@fontsource/outfit": "^5.3.1",
     "idb-keyval": "^6.3.0",
     "mediabunny": "^1.66.8",
     "react": "^19.3.1",

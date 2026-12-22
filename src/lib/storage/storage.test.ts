@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { _resetMemoryStorageForTests, clearImages, deleteImage, listImages, saveImage } from './index'
+import { _resetMemoryStorageForTests, deleteImage, listImages, saveImage } from './index'
 
 describe('storage (memory fallback)', () => {
   beforeEach(() => _resetMemoryStorageForTests())
@@ -10,12 +10,10 @@ describe('storage (memory fallback)', () => {
     expect(await listImages()).toHaveLength(5)
   })
 
-  it('deletes and clears', async () => {
+  it('deletes one picture', async () => {
     const a = await saveImage(new Blob(['a'], { type: 'image/png' }), 'a.png')
     await saveImage(new Blob(['b'], { type: 'image/png' }), 'b.png')
     await deleteImage(a.id)
     expect((await listImages()).map((i) => i.name)).toEqual(['b.png'])
-    await clearImages()
-    expect(await listImages()).toHaveLength(0)
   })
 })

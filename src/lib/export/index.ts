@@ -16,7 +16,7 @@ import {
   WebMOutputFormat,
 } from 'mediabunny'
 import type { AudioCodec, VideoCodec } from 'mediabunny'
-import { createRenderer } from '../render/index'
+import { createRenderer, loadLookFont } from '../render/index'
 import { totalDuration } from '../timeline'
 import type { ExportResult, ExportSettings, Scene } from '../types'
 import { WATERMARK_TEXT } from '../types'
@@ -598,6 +598,7 @@ export async function exportVideo(
   const exportScene: Scene = { ...scene, ghost: ownGhost }
 
   try {
+    await loadLookFont(scene.look)
     const webCodecsTarget = await selectWebCodecsTarget(config)
     throwIfAborted(signal)
 

@@ -1,29 +1,32 @@
 /**
  * Stateful Fourier epicycle renderer with offscreen accumulated-trace canvases,
- * residual arm projection, and overlays matching the CircleWave visual design.
+ * residual arm projection, and one of four looks (see `looks/`).
  * Draws from a prepared scene (see `prepareScene`), so no frame does Fourier work.
  */
 
 import { frameAt } from '../timeline'
 import type { FrameInfo, PointPath, Renderer, RenderOptions, Scene } from '../types'
+import { createBloom } from './bloom'
+import type { Bloom, Bounds } from './bloom'
+import { bloomStrength, lineWidth } from './density'
 import { evaluateChains, sampleClosedPath } from './epicycles'
-import type { ChainGeometry } from './epicycles'
-import { tintGhost } from './ghost'
-import { computeLayout, normToScreen, scaleDrawing } from './layout'
+import { colorMask, ghostMask } from './ghost'
+import { computeLayout, normToScreen } from './layout'
 import type { Point2D, RenderLayout } from './layout'
-import { drawEndCard, drawEquations, drawRoundHud, drawWatermark } from './overlays'
-import type { Canvas2DContext } from './overlays'
+import { LOOKS } from './looks'
 import { applyPlacement, canvasShape, solvePlacement } from './placement'
 import type { ChainPlacement } from './placement'
 import { prepareScene } from './prepare'
 import type { PreparedRound } from './prepare'
 import { createSurface, get2DContext, releaseSurface } from './surface'
-import type { OffscreenSurface } from './surface'
+import type { Canvas2DContext, OffscreenSurface } from './surface'
+import { drawText } from './text'
 
-export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2, scaleDrawing } from './layout'
+export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2 } from './layout'
 export type { Point2D, Rect, RenderLayout } from './layout'
 export { evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
 export { chainExtent, placeChains } from './placement'
+export { loadLookFont, LOOKS } from './looks'
 export { prepareScene } from './prepare'
 export type { PreparedRound, PreparedScene } from './prepare'
 export type { ChainPlacement, Extent, PlacedChain } from './placement'
@@ -34,6 +37,7 @@ function appendTraceSegments(
   path: PointPath,
   layout: RenderLayout,
   strokeStyle: string,
+  strokeWidth: number,
   fromIdx: number,
   toIdx: number,
 ): void {
@@ -50,8 +54,7 @@ function appendTraceSegments(
 
   traceCtx.save()
   traceCtx.strokeStyle = strokeStyle
-  const coreW = traceLineWidth(layout.unit)
-  traceCtx.lineWidth = coreW
+  traceCtx.lineWidth = strokeWidth
   traceCtx.lineCap = 'round'
   traceCtx.lineJoin = 'round'
 
@@ -73,168 +76,15 @@ function appendTraceSegments(
     }
   }
 
-  if (hasPoint) {
-    // Glow: wide, faint underlay baked into the cached surface (no per-frame cost),
-    // then the crisp core — matches the reference's luminous gold line.
-    traceCtx.globalAlpha = 0.07
-    traceCtx.lineWidth = coreW * 2.4
-    traceCtx.stroke()
-    traceCtx.globalAlpha = 1
-    traceCtx.lineWidth = coreW
-    traceCtx.stroke()
-  }
+  if (hasPoint) traceCtx.stroke()
   traceCtx.restore()
 }
 
-/** Trace core stroke width in px for a canvas whose short side is `unit`. */
-export function traceLineWidth(unit: number): number {
-  return Math.max(1.2, unit * 0.0021)
-}
-
-function drawChain(
-  ctx: Canvas2DContext,
-  chain: ChainGeometry,
-  color: string,
-  unit: number,
-): void {
-  const circleLineW = Math.max(0.75, unit * 0.0011)
-  const armLineW = Math.max(1.2, unit * 0.0017)
-  const jointRadius = Math.max(1.3, unit * 0.002)
-  const tipRadius = Math.max(2.2, unit * 0.0031)
-
-  ctx.save()
-
-  // 1. Epicycle circles (thin, low alpha)
-  ctx.strokeStyle = color
-  ctx.lineWidth = circleLineW
-  for (let i = 0; i < chain.circles.length; i++) {
-    const c = chain.circles[i]
-    if (c.r < 0.75) continue
-    ctx.globalAlpha = c.r > unit * 0.03 ? 0.6 : 0.42
-    ctx.beginPath()
-    ctx.arc(c.cx, c.cy, c.r, 0, Math.PI * 2)
-    ctx.stroke()
-  }
-
-  // 2. Drawn harmonic arms
-  if (chain.joints.length >= 2) {
-    ctx.strokeStyle = color
-    ctx.lineWidth = armLineW
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    ctx.globalAlpha = 0.82
-    ctx.beginPath()
-    ctx.moveTo(chain.joints[0].x, chain.joints[0].y)
-    for (let i = 1; i < chain.joints.length; i++) {
-      ctx.lineTo(chain.joints[i].x, chain.joints[i].y)
-    }
-    ctx.stroke()
-  }
-
-  // 3. Faint residual arm for undrawn harmonics (k > maxArms)
-  if (chain.residual && chain.residual.length > 0.25) {
-    const { from, to, length } = chain.residual
-    if (length >= 1.5) {
-      ctx.strokeStyle = color
-      ctx.lineWidth = circleLineW * 0.9
-      ctx.globalAlpha = 0.12
-      ctx.beginPath()
-      ctx.arc(from.x, from.y, length, 0, Math.PI * 2)
-      ctx.stroke()
-    }
-    ctx.strokeStyle = color
-    ctx.lineWidth = Math.max(0.9, armLineW * 0.75)
-    ctx.lineCap = 'round'
-    ctx.globalAlpha = 0.45
-    ctx.beginPath()
-    ctx.moveTo(from.x, from.y)
-    ctx.lineTo(to.x, to.y)
-    ctx.stroke()
-  }
-
-  // 4. Joint dots (origin + significant joints + tip)
-  ctx.fillStyle = color
-  ctx.globalAlpha = 0.7
-  ctx.beginPath()
-  ctx.arc(chain.origin.x, chain.origin.y, jointRadius * 1.15, 0, Math.PI * 2)
-  ctx.fill()
-
-  ctx.globalAlpha = 0.65
-  for (let i = 0; i < chain.circles.length; i++) {
-    if (chain.circles[i].r < 2) continue
-    const joint = chain.joints[i + 1]
-    ctx.beginPath()
-    ctx.arc(joint.x, joint.y, jointRadius, 0, Math.PI * 2)
-    ctx.fill()
-  }
-
-  // Tip dot
-  ctx.globalAlpha = 0.95
-  ctx.beginPath()
-  ctx.arc(chain.tip.x, chain.tip.y, tipRadius, 0, Math.PI * 2)
-  ctx.fill()
-
-  ctx.restore()
-}
-
-function drawProjectionsAndPen(
-  ctx: Canvas2DContext,
-  xTip: Point2D,
-  yTip: Point2D,
-  pen: Point2D,
-  xColor: string,
-  yColor: string,
-  penColor: string,
-  unit: number,
-): void {
-  const dashLen = Math.max(3, unit * 0.0065)
-  const lineW = Math.max(1, unit * 0.0014)
-
-  ctx.save()
-  ctx.lineWidth = lineW
-  ctx.setLineDash([dashLen, dashLen])
-  ctx.globalAlpha = 0.46
-
-  // Dashed line: x-chain tip -> pen
-  ctx.strokeStyle = xColor
-  ctx.beginPath()
-  ctx.moveTo(xTip.x, xTip.y)
-  ctx.lineTo(pen.x, pen.y)
-  ctx.stroke()
-
-  // Dashed line: y-chain tip -> pen
-  ctx.strokeStyle = yColor
-  ctx.beginPath()
-  ctx.moveTo(yTip.x, yTip.y)
-  ctx.lineTo(pen.x, pen.y)
-  ctx.stroke()
-
-  ctx.setLineDash([])
-
-  // Soft white glow around pen
-  const glowR = Math.max(8, unit * 0.017)
-  const grad = ctx.createRadialGradient(pen.x, pen.y, 0, pen.x, pen.y, glowR)
-  grad.addColorStop(0, 'rgba(255, 255, 255, 0.72)')
-  grad.addColorStop(0.35, 'rgba(255, 255, 255, 0.28)')
-  grad.addColorStop(1, 'rgba(255, 255, 255, 0)')
-
-  ctx.globalAlpha = 1
-  ctx.fillStyle = grad
-  ctx.beginPath()
-  ctx.arc(pen.x, pen.y, glowR, 0, Math.PI * 2)
-  ctx.fill()
-
-  // White pen dot
-  const dotR = Math.max(2.6, unit * 0.0042)
-  ctx.fillStyle = penColor
-  ctx.beginPath()
-  ctx.arc(pen.x, pen.y, dotR, 0, Math.PI * 2)
-  ctx.fill()
-
-  ctx.restore()
-}
+/** Seconds the circles take to fade once the drawing is finished. */
+const FADE_SECONDS = 0.6
 
 export function createRenderer(scene: Scene): Renderer {
+  const look = LOOKS[scene.look]
   const maxArms = Math.max(0, Math.floor(scene.maxArms))
   const dcX = scene.spectrum.ax[0] ?? 0
   const dcY = scene.spectrum.ay[0] ?? 0
@@ -246,10 +96,6 @@ export function createRenderer(scene: Scene): Renderer {
   let currTraceCtx: Canvas2DContext | null = null
   let prevTraceSurface: OffscreenSurface | null = null
   let prevTraceCtx: Canvas2DContext | null = null
-
-  // Cached tinted ghost canvas (built once lazily).
-  let tintedGhostSurface: OffscreenSurface | null = null
-  let tintedGhostBuilt = false
 
   // Tracked state for incremental append vs rebuild.
   let surfaceWidth = 0
@@ -289,6 +135,9 @@ export function createRenderer(scene: Scene): Renderer {
       return false
     }
 
+    bloom?.dispose()
+    unlit = null
+    bloom = look.bloom > 0 ? createBloom(width, height) : null
     surfaceWidth = width
     surfaceHeight = height
     activeRoundIndex = -1
@@ -298,36 +147,68 @@ export function createRenderer(scene: Scene): Renderer {
     return true
   }
 
-  // End card text and scrims, drawn once per canvas size: their first use can stall
-  // the GPU, so the warm-up pays for it and playback only composites the layer.
-  let endCardSurface: OffscreenSurface | null = null
+  // Backdrop and the user's picture, painted once per canvas size.
+  let backdrop: OffscreenSurface | null = null
 
-  function endCardLayer(layout: RenderLayout, k: number): OffscreenSurface | null {
-    if (endCardSurface && endCardSurface.width === layout.width && endCardSurface.height === layout.height) return endCardSurface
-    releaseSurface(endCardSurface)
-    endCardSurface = createSurface(layout.width, layout.height)
-    const cardCtx = get2DContext(endCardSurface)
-    if (!cardCtx) {
-      endCardSurface = null
-      return null
+  function paintBackdrop(ctx: Canvas2DContext, layout: RenderLayout): void {
+    ctx.save()
+    look.backdrop(ctx, layout)
+    ctx.restore()
+    if (!scene.showGhost || !scene.ghost) return
+    const { x, y, width, height } = layout.drawRect
+    const mask = scene.ghostIsMask ? null : ghostMask(scene.ghost)
+    const picture = colorMask(mask ?? scene.ghost, width, height, look.original.color)
+    if (picture) {
+      ctx.save()
+      ctx.globalAlpha = look.original.opacity
+      ctx.drawImage(picture, x, y, width, height)
+      ctx.restore()
     }
-    drawEndCard(cardCtx, layout, scene.theme, k, scene.showEquations, 1)
-    return endCardSurface
+    releaseSurface(mask)
+    releaseSurface(picture)
   }
 
-  function ghostSource(ghost: ImageBitmap): CanvasImageSource {
-    if (scene.ghostTinted) return ghost
-    if (!tintedGhostBuilt) {
-      tintedGhostBuilt = true
-      tintedGhostSurface = tintGhost(ghost, scene.theme.ghost)
+  function drawBackdrop(ctx: Canvas2DContext, layout: RenderLayout): void {
+    if (!backdrop || backdrop.width !== layout.width || backdrop.height !== layout.height) {
+      releaseSurface(backdrop)
+      backdrop = createSurface(layout.width, layout.height)
+      const own = get2DContext(backdrop)
+      if (own) paintBackdrop(own, layout)
+      else backdrop = null
     }
-    return tintedGhostSurface ?? ghost
+    if (backdrop) ctx.drawImage(backdrop, 0, 0)
+    else paintBackdrop(ctx, layout)
+  }
+
+  /** The current trace with its glow, and what changed since it was last lit. */
+  let bloom: Bloom | null = null
+  let unlit: Bounds | null = null
+
+  function clearCurrent(): void {
+    currTraceCtx?.clearRect(0, 0, surfaceWidth, surfaceHeight)
+    bloom?.clear()
+    unlit = null
+  }
+
+  function strokeCurrent(path: PointPath, layout: RenderLayout, width: number, from: number, to: number): void {
+    if (currTraceCtx) appendTraceSegments(currTraceCtx, path, layout, look.line, width, from, to)
+    if (!bloom) return
+    appendTraceSegments(bloom.target, path, layout, look.line, width, from, to)
+    unlit ??= { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }
+    for (let i = from; i <= to; i++) {
+      const { x, y } = normToScreen(layout, path.xy[2 * (i % path.n)], path.xy[2 * (i % path.n) + 1])
+      unlit.x0 = Math.min(unlit.x0, x)
+      unlit.y0 = Math.min(unlit.y0, y)
+      unlit.x1 = Math.max(unlit.x1, x)
+      unlit.y1 = Math.max(unlit.y1, y)
+    }
   }
 
   function syncAccumulatedTrace(
     frame: FrameInfo,
     roundData: PreparedRound,
     layout: RenderLayout,
+    width: number,
   ): number {
     const nPts = roundData.path.n
     const targetIdx =
@@ -344,14 +225,7 @@ export function createRenderer(scene: Scene): Renderer {
     if (rIdx === activeRoundIndex && targetIdx >= drawnSampleIdx) {
       // Fast path: same round moving forward — append only newly reached segments.
       if (targetIdx > drawnSampleIdx) {
-        appendTraceSegments(
-          currTraceCtx,
-          roundData.path,
-          layout,
-          scene.theme.trace,
-          drawnSampleIdx,
-          targetIdx,
-        )
+        strokeCurrent(roundData.path, layout, width, drawnSampleIdx, targetIdx)
         drawnSampleIdx = targetIdx
       }
       return targetIdx
@@ -361,7 +235,7 @@ export function createRenderer(scene: Scene): Renderer {
       // Sequential advance to the next round: finish previous round, swap surfaces, clear current.
       const { path } = prepared.rounds[activeRoundIndex]
       if (drawnSampleIdx < path.n) {
-        appendTraceSegments(currTraceCtx, path, layout, scene.theme.trace, drawnSampleIdx, path.n)
+        strokeCurrent(path, layout, width, drawnSampleIdx, path.n)
       }
 
       // Swap current -> previous without pixel copy
@@ -375,9 +249,9 @@ export function createRenderer(scene: Scene): Renderer {
       prevRoundIndex = activeRoundIndex
       hasPrevTrace = true
 
-      currTraceCtx.clearRect(0, 0, surfaceWidth, surfaceHeight)
+      clearCurrent()
       if (targetIdx > 0) {
-        appendTraceSegments(currTraceCtx, roundData.path, layout, scene.theme.trace, 0, targetIdx)
+        strokeCurrent(roundData.path, layout, width, 0, targetIdx)
       }
       activeRoundIndex = rIdx
       drawnSampleIdx = targetIdx
@@ -385,9 +259,9 @@ export function createRenderer(scene: Scene): Renderer {
     }
 
     // Seek, backwards jump, skipped rounds, or first draw: rebuild current (and previous if needed).
-    currTraceCtx.clearRect(0, 0, surfaceWidth, surfaceHeight)
+    clearCurrent()
     if (targetIdx > 0) {
-      appendTraceSegments(currTraceCtx, roundData.path, layout, scene.theme.trace, 0, targetIdx)
+      strokeCurrent(roundData.path, layout, width, 0, targetIdx)
     }
     activeRoundIndex = rIdx
     drawnSampleIdx = targetIdx
@@ -396,7 +270,7 @@ export function createRenderer(scene: Scene): Renderer {
       if (prevRoundIndex !== rIdx - 1 || !hasPrevTrace) {
         prevTraceCtx.clearRect(0, 0, surfaceWidth, surfaceHeight)
         const { path } = prepared.rounds[rIdx - 1]
-        appendTraceSegments(prevTraceCtx, path, layout, scene.theme.trace, 0, path.n)
+        appendTraceSegments(prevTraceCtx, path, layout, look.line, width, 0, path.n)
         prevRoundIndex = rIdx - 1
         hasPrevTrace = true
       }
@@ -431,51 +305,38 @@ export function createRenderer(scene: Scene): Renderer {
       const frame = frameAt(scene.timeline, time)
       const base = computeLayout(opts.width, opts.height, scene.aspect, dcX, dcY)
       const chains = placementFor(base)
-      const layout: RenderLayout = { ...scaleDrawing(base, chains.drawing), xChainOrigin: chains.x.origin, yChainOrigin: chains.y.origin }
+      const layout: RenderLayout = { ...base, xChainOrigin: chains.x.origin, yChainOrigin: chains.y.origin }
       const roundData = prepared.rounds[frame.roundIndex]
       const hasSurfaces = ensureTraceSurfaces(opts.width, opts.height)
-      const targetIdx = syncAccumulatedTrace(frame, roundData, layout)
+      const width = lineWidth(prepared.spacing, layout.scale, layout.unit, look.lineWidth)
+      const targetIdx = syncAccumulatedTrace(frame, roundData, layout, width)
 
       ctx.save()
+      drawBackdrop(ctx, layout)
 
-      // 1. Background
-      ctx.fillStyle = scene.theme.background
-      ctx.fillRect(0, 0, opts.width, opts.height)
-
-      // 2. Ghost image (cropped to path bounds rect, tinted gray at ghostOpacity)
-      if (scene.showGhost && scene.ghost) {
-        ctx.save()
-        ctx.globalAlpha = scene.theme.ghostOpacity
-        ctx.drawImage(
-          ghostSource(scene.ghost),
-          layout.drawRect.x,
-          layout.drawRect.y,
-          layout.drawRect.width,
-          layout.drawRect.height,
-        )
-        ctx.restore()
-      }
-
-      // 3. Accumulated trace(s)
       if (hasSurfaces && currTraceSurface) {
-        if (frame.phase === 'round' && hasPrevTrace && prevTraceSurface) {
-          ctx.save()
-          ctx.globalAlpha = 0.22
+        const old = look.previous * (1 - frame.progress * 1.1)
+        if (frame.phase === 'round' && hasPrevTrace && prevTraceSurface && old > 0) {
+          ctx.globalAlpha = old
           ctx.drawImage(prevTraceSurface, 0, 0)
-          ctx.restore()
+          ctx.globalAlpha = 1
         }
-        ctx.drawImage(currTraceSurface, 0, 0)
+        if (bloom && unlit) {
+          bloom.update(currTraceSurface, unlit, look.bloom * bloomStrength(width, prepared.spacing, layout.scale))
+          unlit = null
+        }
+        ctx.drawImage(bloom?.surface ?? currTraceSurface, 0, 0)
       } else {
         // Fallback when running without offscreen canvas (e.g. minimal mock ctx in node tests)
-        appendTraceSegments(ctx, roundData.path, layout, scene.theme.trace, 0, targetIdx)
+        appendTraceSegments(ctx, roundData.path, layout, look.line, width, 0, targetIdx)
       }
 
-      const totalRounds = scene.timeline.harmonics.length
-
-      if (frame.phase === 'round') {
-        // 4. Evaluate chains & exact pen position
-        // When all harmonics are explicitly drawn (kEff <= maxArms), evaluate exact analytical sum
-        // via arms; when kEff > maxArms, sample reconstructed path and let residual arm close to pen.
+      // The circles, until they fade after the last round.
+      const sinceEnd = frame.phase === 'endcard' ? frame.time - scene.timeline.harmonics.length * scene.timeline.roundSeconds : 0
+      const visible = Math.max(0, 1 - sinceEnd / FADE_SECONDS)
+      if (visible > 0) {
+        // When every harmonic has an arm, the pen is their exact sum; otherwise it is
+        // read off the round's path and a last arm closes the chain to it.
         let penNorm: Point2D
         if (roundData.kEff <= roundData.xArms.length && roundData.kEff <= roundData.yArms.length) {
           const base = Math.PI * 2 * frame.progress
@@ -513,8 +374,8 @@ export function createRenderer(scene: Scene): Renderer {
             roundData.path.xy[2 * idx + 1],
           )
           ctx.save()
-          ctx.strokeStyle = scene.theme.trace
-          ctx.lineWidth = traceLineWidth(layout.unit)
+          ctx.strokeStyle = look.line
+          ctx.lineWidth = width
           ctx.lineCap = 'round'
           ctx.beginPath()
           ctx.moveTo(lastSampleScreen.x, lastSampleScreen.y)
@@ -523,43 +384,13 @@ export function createRenderer(scene: Scene): Renderer {
           ctx.restore()
         }
 
-        // 5. Epicycle chains + dashed projections + glowing white pen
-        drawChain(ctx, xChain, scene.theme.xChain, layout.unit)
-        drawChain(ctx, yChain, scene.theme.yChain, layout.unit)
-        drawProjectionsAndPen(
-          ctx,
-          xChain.tip,
-          yChain.tip,
-          pen,
-          scene.theme.xChain,
-          scene.theme.yChain,
-          scene.theme.pen,
-          layout.unit,
-        )
-
-        // 6. Round overlays
-        if (scene.showEquations) {
-          drawEquations(ctx, layout, scene.theme, frame.k, 'top-left', 1)
-        }
-        drawRoundHud(ctx, layout, scene.theme, frame.k, frame.roundIndex, totalRounds, 1)
-      } else {
-        // End card phase: full last trace is already drawn above; render typography + bottom equations
-        const roundsEnd = totalRounds * scene.timeline.roundSeconds
-        const elapsed = Math.max(0, frame.time - roundsEnd)
-        const fade = scene.timeline.endCardSeconds > 0 ? Math.min(1, 0.25 + (elapsed / 0.25) * 0.75) : 1
-        const card = endCardLayer(layout, frame.k)
-        if (card) {
-          ctx.save()
-          ctx.globalAlpha = fade
-          ctx.drawImage(card, 0, 0)
-          ctx.restore()
-        } else {
-          drawEndCard(ctx, layout, scene.theme, frame.k, scene.showEquations, fade)
-        }
+        ctx.save()
+        look.machine(ctx, { x: xChain, y: yChain, pen, center: layout.center, unit: layout.unit }, visible)
+        ctx.restore()
       }
 
-      // 7. Watermark on EVERY frame (including end card) when provided
-      drawWatermark(ctx, layout, opts.watermarkText)
+      // Count and watermark on every frame.
+      drawText(ctx, layout, look, frame.k, opts.watermarkText)
 
       ctx.restore()
 
@@ -570,15 +401,14 @@ export function createRenderer(scene: Scene): Renderer {
       disposed = true
       releaseSurface(currTraceSurface)
       releaseSurface(prevTraceSurface)
-      releaseSurface(tintedGhostSurface)
-      releaseSurface(endCardSurface)
-      endCardSurface = null
+      releaseSurface(backdrop)
+      backdrop = null
+      bloom?.dispose()
+      bloom = null
       currTraceSurface = null
       currTraceCtx = null
       prevTraceSurface = null
       prevTraceCtx = null
-      tintedGhostSurface = null
-      tintedGhostBuilt = false
       surfaceWidth = 0
       surfaceHeight = 0
       activeRoundIndex = -1

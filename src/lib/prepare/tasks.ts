@@ -1,6 +1,6 @@
 /** The two preparation steps. Run in `worker.ts`; inline where workers are missing. */
 import { analyze, errorCurve, harmonicsNeeded } from '../fourier'
-import { tintGhost } from '../render/ghost'
+import { ghostMask } from '../render/ghost'
 import { prepareScene } from '../render/prepare'
 import type { PreparedScene } from '../render/prepare'
 import { autoLadder } from '../timeline'
@@ -11,7 +11,6 @@ export interface AnalyzeTask {
   path: PointPath
   /** Consumed: closed or returned as is. */
   ghost: ImageBitmap | null
-  ghostColor: string
 }
 
 export interface Analysis {
@@ -21,7 +20,7 @@ export interface Analysis {
   /** Rounds of the auto schedule. */
   autoKs: number[]
   ghost: ImageBitmap | null
-  ghostTinted: boolean
+  ghostIsMask: boolean
 }
 
 export interface RoundsTask {
@@ -35,15 +34,15 @@ export interface RoundsTask {
 export type Task = AnalyzeTask | RoundsTask
 export type TaskResult<T extends Task> = T extends AnalyzeTask ? Analysis : PreparedScene
 
-function runAnalyze({ path, ghost, ghostColor }: AnalyzeTask): Analysis {
+function runAnalyze({ path, ghost }: AnalyzeTask): Analysis {
   const spectrum = analyze(path)
   const curve = errorCurve(spectrum)
   const autoK = harmonicsNeeded(spectrum, undefined, curve)
-  const result: Analysis = { spectrum, autoK, autoKs: autoLadder(curve, autoK), ghost, ghostTinted: false }
-  const tinted = ghost && tintGhost(ghost, ghostColor)
-  if (ghost && tinted && 'transferToImageBitmap' in tinted) {
-    result.ghost = tinted.transferToImageBitmap()
-    result.ghostTinted = true
+  const result: Analysis = { spectrum, autoK, autoKs: autoLadder(curve, autoK), ghost, ghostIsMask: false }
+  const mask = ghost && ghostMask(ghost)
+  if (ghost && mask && 'transferToImageBitmap' in mask) {
+    result.ghost = mask.transferToImageBitmap()
+    result.ghostIsMask = true
     ghost.close()
   }
   return result

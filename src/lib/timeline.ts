@@ -1,5 +1,5 @@
-import type { FrameInfo, HarmonicSchedule, Timeline } from './types'
-import { DEFAULT_KS, MAX_K } from './types'
+import type { FrameInfo, Timeline } from './types'
+import { MAX_K } from './types'
 
 const NICE_KS = [
   1, 2, 3, 5, 8, 10, 15, 20, 30, 50, 80, 100, 128, 200, 320, 500, 800, 1024,
@@ -15,8 +15,8 @@ function roundUpToNiceK(k: number): number {
   return MAX_K
 }
 
-/** Longest side of the drawing in a 1080p export, px per normalized unit. */
-export const EXPORT_PX = 724
+/** Usual longest side of the drawing in a 1080p export, px per normalized unit. */
+export const EXPORT_PX = 850
 /** RMS error (px) around which a viewer stops seeing any difference. */
 const VISIBLE_PX = 0.35
 /** Every round must cut the visible error by at least this factor. */
@@ -24,7 +24,9 @@ const MIN_GAIN = 1.4
 /** One typical round: error cut and harmonics multiplied by about this much. */
 const TYPICAL_GAIN = 2.5
 const TYPICAL_GROWTH = 2.5
-/** 60s at the default 5s per round plus end card. */
+export const ROUND_SECONDS = 5
+export const HOLD_SECONDS = 3
+/** Just under a minute. */
 export const MAX_AUTO_ROUNDS = 11
 
 /**
@@ -74,22 +76,13 @@ export function autoLadder(curve: ArrayLike<number>, kNeeded: number): number[] 
   return ladder
 }
 
-/** Ladder for a typical drawing (error ~ 1/k), for when no spectrum is at hand. */
-export function autoHarmonics(kMax: number): number[] {
-  return autoLadder(Array.from({ length: clampK(kMax) + 1 }, (_, k) => 0.25 / Math.max(1, k)), kMax)
-}
-
-/** `autoKs`: the image's `autoLadder`, once known. */
-export function scheduleToHarmonics(s: HarmonicSchedule, autoKs?: readonly number[] | null): number[] {
-  if (s.kind === 'auto') return autoKs?.length ? [...autoKs] : [...DEFAULT_KS]
-  if (s.kind === 'preset') return [...DEFAULT_KS]
-  if (s.kind === 'fixed') return [clampK(s.k)]
-  const ks = [...new Set(s.ks.map(clampK))].sort((a, b) => a - b)
-  return ks.length ? ks : [...DEFAULT_KS]
-}
-
 export function clampK(k: number): number {
   return Math.min(MAX_K, Math.max(1, Math.round(Number.isFinite(k) ? k : 1)))
+}
+
+/** The video's timeline for an image's `autoLadder`. */
+export function createTimeline(harmonics: number[]): Timeline {
+  return { harmonics, roundSeconds: ROUND_SECONDS, endCardSeconds: HOLD_SECONDS }
 }
 
 export function totalDuration(tl: Timeline): number {
