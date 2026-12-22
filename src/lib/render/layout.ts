@@ -165,6 +165,18 @@ export function computeLayout(
   }
 }
 
+/** The same layout with the drawing scaled by `factor` about its center. */
+export function scaleDrawing(layout: RenderLayout, factor: number): RenderLayout {
+  if (factor === 1) return layout
+  const width = layout.drawRect.width * factor
+  const height = layout.drawRect.height * factor
+  return {
+    ...layout,
+    scale: layout.scale * factor,
+    drawRect: { x: layout.center.x - width / 2, y: layout.center.y - height / 2, width, height },
+  }
+}
+
 /** Map a normalized path coordinate (x, y) to screen pixels. */
 export function normToScreen(layout: RenderLayout, x: number, y: number): Point2D {
   return {

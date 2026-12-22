@@ -6,7 +6,6 @@ import {
   chooseOutSamples,
   computeLayout,
   createRenderer,
-  chainScaleFor,
   evaluateChains,
   evaluateFourierExact,
   normToScreen,
@@ -105,6 +104,11 @@ function mulberry32(seed: number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
+}
+
+/** Scale that fits a chain whose radii sum to `sum` in `budget` px. */
+function chainScaleFor(drawScale: number, budget: number, sum: number): number {
+  return Math.min(drawScale, budget / sum)
 }
 
 // ---------- Pure layout & projection tests ----------
@@ -467,7 +471,8 @@ describe('createRenderer stateful behavior', () => {
     const currRec = offscreenRecorders[0]
     const firstBuildLineTos = currRec.lineToCount
     expect(firstBuildLineTos).toBeGreaterThan(20)
-    expect(mockReconstruct).toHaveBeenCalledTimes(1)
+    // Round 0 itself, plus one-off measurements for chain placement.
+    const builds = mockReconstruct.mock.calls.length
 
     // Small forward step to 55% of round 0 -> incremental append ONLY (no clearRect, few lineTos, no re-reconstruct)
     currRec.resetCounts()
@@ -475,22 +480,22 @@ describe('createRenderer stateful behavior', () => {
     expect(currRec.clearRectCount).toBe(0)
     expect(currRec.lineToCount).toBeGreaterThan(0)
     expect(currRec.lineToCount).toBeLessThan(firstBuildLineTos / 3)
-    expect(mockReconstruct).toHaveBeenCalledTimes(1)
+    expect(mockReconstruct).toHaveBeenCalledTimes(builds)
 
     // Seek backwards to 25% of round 0 -> triggers clearRect + rebuild
     currRec.resetCounts()
     renderer.draw(main.ctx, 1.25, opts)
     expect(currRec.clearRectCount).toBeGreaterThan(0)
     expect(currRec.lineToCount).toBeGreaterThan(0)
-    expect(mockReconstruct).toHaveBeenCalledTimes(1) // Still cached for current round!
+    expect(mockReconstruct).toHaveBeenCalledTimes(builds) // Still cached for current round!
 
     // Advance sequentially to round 1 -> only reconstructs round 1 (round 0 still available before eviction)
     renderer.draw(main.ctx, 6.0, opts)
-    expect(mockReconstruct).toHaveBeenCalledTimes(2)
+    expect(mockReconstruct).toHaveBeenCalledTimes(builds + 1)
 
     // Advance sequentially to round 2 -> reconstructs round 2, evicts round 0
     renderer.draw(main.ctx, 11.0, opts)
-    expect(mockReconstruct).toHaveBeenCalledTimes(3)
+    expect(mockReconstruct).toHaveBeenCalledTimes(builds + 2)
 
     renderer.dispose()
   })

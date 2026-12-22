@@ -7,16 +7,20 @@
 import { epicycles, reconstruct } from '../fourier/index'
 import { frameAt } from '../timeline'
 import type { Epicycle, FrameInfo, PointPath, Renderer, RenderOptions, Scene } from '../types'
-import { chainScaleFor, evaluateChains, sampleClosedPath } from './epicycles'
+import { evaluateChains, sampleClosedPath } from './epicycles'
 import type { ChainGeometry } from './epicycles'
-import { chooseOutSamples, computeLayout, normToScreen } from './layout'
+import { chooseOutSamples, computeLayout, normToScreen, scaleDrawing } from './layout'
 import type { Point2D, RenderLayout } from './layout'
 import { drawEndCard, drawEquations, drawRoundHud, drawWatermark } from './overlays'
 import type { Canvas2DContext } from './overlays'
+import { chainExtent, placeChains } from './placement'
+import type { ChainPlacement, Extent } from './placement'
 
-export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2 } from './layout'
+export { chooseOutSamples, computeLayout, formatCount, nextPow2, normToScreen, prevPow2, scaleDrawing } from './layout'
 export type { Point2D, Rect, RenderLayout } from './layout'
-export { chainScaleFor, evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
+export { evaluateChain, evaluateChains, evaluateFourierExact, sampleClosedPath } from './epicycles'
+export { chainExtent, placeChains } from './placement'
+export type { ChainPlacement, Extent, PlacedChain } from './placement'
 export type { ChainGeometry, ChainsEvaluation, EpicycleCircle, ResidualArm } from './epicycles'
 
 type OffscreenSurface = OffscreenCanvas | HTMLCanvasElement
@@ -29,6 +33,9 @@ interface CachedRound {
   xArms: Epicycle[]
   yArms: Epicycle[]
 }
+
+/** Harmonics used to measure ink and chain extents for placement. */
+const PLACEMENT_MAX_K = 4096
 
 function createSurface(width: number, height: number): OffscreenSurface | null {
   if (typeof OffscreenCanvas !== 'undefined') {
@@ -495,12 +502,35 @@ export function createRenderer(scene: Scene): Renderer {
     return targetIdx
   }
 
-  // Constant per scene: radii sum of the fullest drawn chain, so chain scale
-  // stays fixed across rounds (no jumps as more arms appear).
-  const radiusSum = (axis: 'x' | 'y') =>
-    epicycles(scene.spectrum, axis, scene.maxArms, scene.maxArms).reduce((acc, a) => acc + a.r, 0)
-  const radiusSumX = radiusSum('x')
-  const radiusSumY = radiusSum('y')
+  // Chain placement: fixed per canvas size, from extents that hold for the
+  // whole video, so nothing moves between frames or rounds.
+  let extents: { ink: PointPath; x: Extent; y: Extent } | null = null
+  let placement: (ChainPlacement & { width: number; height: number }) | null = null
+
+  function placementFor(layout: RenderLayout): ChainPlacement {
+    if (placement && placement.width === layout.width && placement.height === layout.height) return placement
+    if (!extents) {
+      // Beyond a few thousand harmonics the path moves by well under a pixel.
+      const ks = [...new Set(scene.timeline.harmonics.map((k) => Math.min(Math.max(1, Math.floor(k)), scene.spectrum.maxK, PLACEMENT_MAX_K)))]
+      const pathAt = (k: number): PointPath => reconstruct(scene.spectrum, k, chooseOutSamples(scene.spectrum.n, k))
+      const beyond = ks.filter((k) => k > maxArms)
+      const paths = beyond.map(pathAt)
+      const last = Math.max(1, ...ks)
+      const ink = paths[beyond.indexOf(last)] ?? pathAt(last)
+      const armCount = Math.min(maxArms, last)
+      extents = {
+        ink,
+        x: chainExtent(epicycles(scene.spectrum, 'x', armCount, maxArms), 'x', dcX, paths),
+        y: chainExtent(epicycles(scene.spectrum, 'y', armCount, maxArms), 'y', dcY, paths),
+      }
+    }
+    placement = {
+      ...placeChains(layout, scene.aspect, extents.ink, extents.x, extents.y),
+      width: layout.width,
+      height: layout.height,
+    }
+    return placement
+  }
 
   return {
     draw(ctx: Canvas2DContext, time: number, opts: RenderOptions): FrameInfo {
@@ -509,7 +539,9 @@ export function createRenderer(scene: Scene): Renderer {
       }
 
       const frame = frameAt(scene.timeline, time)
-      const layout = computeLayout(opts.width, opts.height, scene.aspect, dcX, dcY)
+      const base = computeLayout(opts.width, opts.height, scene.aspect, dcX, dcY)
+      const chains = placementFor(base)
+      const layout: RenderLayout = { ...scaleDrawing(base, chains.drawing), xChainOrigin: chains.x.origin, yChainOrigin: chains.y.origin }
       const roundData = getOrCreateRound(frame.roundIndex)
       const hasSurfaces = ensureTraceSurfaces(opts.width, opts.height)
       const targetIdx = syncAccumulatedTrace(frame, roundData, layout)
@@ -581,10 +613,7 @@ export function createRenderer(scene: Scene): Renderer {
           roundData.kEff,
           frame.progress,
           penNorm,
-          {
-            x: chainScaleFor(layout.scale, layout.xChainRadius, radiusSumX),
-            y: chainScaleFor(layout.scale, layout.yChainRadius, radiusSumY),
-          },
+          { x: chains.x.scale, y: chains.y.scale },
         )
 
         // Bridge tiny sub-sample gap from last committed trace vertex to current pen tip
