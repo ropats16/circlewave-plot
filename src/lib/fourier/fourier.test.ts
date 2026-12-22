@@ -291,12 +291,12 @@ describe('fourier engine', () => {
     expect(harmonicsNeeded(circleSpec)).toBe(8)
     expect(harmonicsNeeded(circleSpec, 1e-5)).toBeLessThanOrEqual(8)
 
-    // fixturePath(): sharp rose curve converges well below MAX_K
+    // fixturePath(): sharp rose curve converges below MAX_K
     const path = fixturePath(65536)
     const spec = analyze(path)
     const kDefault = harmonicsNeeded(spec)
     expect(kDefault).toBeGreaterThan(8)
-    expect(kDefault).toBeLessThan(4096)
+    expect(kDefault).toBeLessThan(MAX_K)
 
     // Verify exact tail RMS boundary condition at kDefault
     const tailRmsAt = (s: Spectrum, k: number): number => {
@@ -306,8 +306,8 @@ describe('fourier engine', () => {
       }
       return Math.sqrt(sum)
     }
-    expect(tailRmsAt(spec, kDefault)).toBeLessThanOrEqual(5e-4)
-    expect(tailRmsAt(spec, kDefault - 1)).toBeGreaterThan(5e-4)
+    expect(tailRmsAt(spec, kDefault)).toBeLessThanOrEqual(4e-5)
+    expect(tailRmsAt(spec, kDefault - 1)).toBeGreaterThan(4e-5)
 
     // Monotonic non-increasing in tolerance (tighter tolerance => >= harmonics)
     const tolerances = [1e-1, 2e-2, 5e-3, 1e-3, 5e-4, 1e-4, 1e-5]
@@ -346,6 +346,24 @@ describe('fourier engine', () => {
     }
     noisy.ax[noisyMaxK] = 0.05
     expect(harmonicsNeeded(noisy, 5e-4)).toBe(MAX_K)
+  })
+
+  it('the default harmonic count keeps straight lines straight at export scale', () => {
+    // Square, the hardest simple case: ripple beside every corner.
+    const n = 65536
+    const xy = new Float32Array(2 * n)
+    for (let i = 0; i < n; i++) {
+      const side = Math.floor((4 * i) / n)
+      const t = (4 * i) / n - side - 0.5
+      const [x, y] = [[t, -0.5], [0.5, t], [-t, 0.5], [-0.5, -t]][side]
+      xy[2 * i] = x
+      xy[2 * i + 1] = y
+    }
+    const spec = analyze({ xy, n })
+    const out = reconstruct(spec, harmonicsNeeded(spec), n)
+    let worst = 0
+    for (let i = 0; i < n; i++) worst = Math.max(worst, Math.hypot(out.xy[2 * i] - xy[2 * i], out.xy[2 * i + 1] - xy[2 * i + 1]))
+    expect(worst * 724).toBeLessThan(1) // px, drawing 724px wide in a 1080px export
   })
 
   const isCI = Boolean((globalThis as { process?: { env?: { CI?: string } } }).process?.env?.CI)

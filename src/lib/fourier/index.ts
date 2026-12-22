@@ -6,7 +6,13 @@ export { fft, ifft }
 
 const TWO_PI = Math.PI * 2
 const MIN_AUTO_K = 8
-const DEFAULT_HARMONICS_TOLERANCE = 5e-4
+/**
+ * Tail RMS allowed in the final round of the auto schedule (normalized units).
+ * 4e-5 is ~0.03px on a 1080px-wide export. The tail concentrates at corners and
+ * as ripple beside them, so 10x that already shows as rounded corners and wavy
+ * straight lines.
+ */
+const DEFAULT_HARMONICS_TOLERANCE = 4e-5
 
 /**
  * Compute the real Fourier spectrum of a closed 2D path.

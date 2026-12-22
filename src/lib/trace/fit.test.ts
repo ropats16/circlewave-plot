@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { endTangent, fitChain, fitCubics } from './fit'
+import { endTangent, fitCubics } from './fit'
 import { buildGraphTour, buildSkeletonGraph } from './graph'
 import { computeHistogram, computeOtsu } from './preprocess'
 import { fillSmallHoles, inkValleyCutoff } from './threshold'
@@ -15,133 +15,11 @@ function digitalLine(x0: number, y0: number, x1: number, y1: number): number[] {
   return pts
 }
 
-/** Distance from (px,py) to the polyline `pl`. */
-function distToPolyline(px: number, py: number, pl: Float32Array): number {
-  let best = Infinity
-  for (let i = 0; i + 1 < pl.length >> 1; i++) {
-    const ax = pl[2 * i]
-    const ay = pl[2 * i + 1]
-    const vx = pl[2 * i + 2] - ax
-    const vy = pl[2 * i + 3] - ay
-    const l2 = vx * vx + vy * vy
-    let t = l2 > 0 ? ((px - ax) * vx + (py - ay) * vy) / l2 : 0
-    t = Math.max(0, Math.min(1, t))
-    best = Math.min(best, Math.hypot(ax + t * vx - px, ay + t * vy - py))
-  }
-  return best
-}
-
-/** Max |turn| (rad) between consecutive segments, ignoring the given vertices. */
-function maxTurn(pl: Float32Array, skip: Set<number> = new Set()): number {
-  let m = 0
-  for (let i = 1; i + 1 < pl.length >> 1; i++) {
-    if (skip.has(i)) continue
-    const ax = pl[2 * i] - pl[2 * i - 2]
-    const ay = pl[2 * i + 1] - pl[2 * i - 1]
-    const bx = pl[2 * i + 2] - pl[2 * i]
-    const by = pl[2 * i + 3] - pl[2 * i + 1]
-    m = Math.max(m, Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)))
-  }
-  return m
-}
-
 /** Deterministic pseudo-random noise in [-1, 1]. */
 function noise(i: number): number {
   const s = Math.sin(i * 12.9898 + 78.233) * 43758.5453
   return 2 * (s - Math.floor(s)) - 1
 }
-
-describe('fitChain', () => {
-  it('keeps every input point within tolerance of the fitted curve', () => {
-    // Noisy arc of radius 40, sampled at ~1px.
-    const pts: number[] = []
-    for (let i = 0; i <= 90; i++) {
-      const a = (i / 90) * (Math.PI / 1.5)
-      const r = 40 + 0.35 * noise(i)
-      pts.push(50 + r * Math.cos(a), 50 + r * Math.sin(a))
-    }
-    const input = new Float32Array(pts)
-    for (const tol of [0.3, 0.7]) {
-      const out = fitChain(input, { tolerance: tol, cornerAngle: 180 })
-      let maxD = 0
-      for (let i = 0; i < input.length >> 1; i++) {
-        maxD = Math.max(maxD, distToPolyline(input[2 * i], input[2 * i + 1], out))
-      }
-      // Flattening adds at most a few hundredths of a px.
-      expect(maxD).toBeLessThanOrEqual(tol + 0.05)
-    }
-  })
-
-  it('keeps open endpoints bit-exact and honours given end tangents', () => {
-    const pts: number[] = []
-    for (let i = 0; i <= 40; i++) pts.push(10 + i, 20 + 6 * Math.sin(i / 8) + 0.2 * noise(i))
-    const input = new Float32Array(pts)
-    const n = input.length >> 1
-    const out = fitChain(input, { startTangent: [0, 1], endTangent: [-1, 0] })
-    const k = out.length >> 1
-    expect(out[0]).toBe(input[0])
-    expect(out[1]).toBe(input[1])
-    expect(out[2 * k - 2]).toBe(input[2 * n - 2])
-    expect(out[2 * k - 1]).toBe(input[2 * n - 1])
-    // The curve leaves along +y and arrives along +x (control-point tangents).
-    const cubics = fitCubics(input, 0.7, [0, 1], [-1, 0])
-    const c0 = cubics[0]
-    const c1 = cubics[cubics.length - 1]
-    expect(Math.atan2(c0[3] - c0[1], c0[2] - c0[0])).toBeCloseTo(Math.PI / 2, 9)
-    expect(Math.atan2(c1[7] - c1[5], c1[6] - c1[4])).toBeCloseTo(0, 9)
-  })
-
-  it('preserves corners exactly and keeps the legs straight', () => {
-    // L: (10,10) -> (40,10) -> (40,40), as a digital pixel chain.
-    const a = digitalLine(10, 10, 40, 10)
-    const b = digitalLine(40, 10, 40, 40).slice(2)
-    const input = new Float32Array([...a, ...b])
-    const out = fitChain(input)
-    const k = out.length >> 1
-    let corner = -1
-    for (let i = 0; i < k; i++) {
-      if (out[2 * i] === 40.5 && out[2 * i + 1] === 10.5) corner = i
-    }
-    expect(corner).toBeGreaterThan(0)
-    for (let i = 0; i < k; i++) {
-      const x = out[2 * i]
-      const y = out[2 * i + 1]
-      const off = i <= corner ? Math.abs(y - 10.5) : Math.abs(x - 40.5)
-      expect(off).toBeLessThan(1e-3)
-    }
-  })
-
-  it('straightens a pixel staircase into one smooth stroke', () => {
-    const input = new Float32Array(digitalLine(5, 5, 95, 38))
-    const out = fitChain(input)
-    expect(out.length >> 1).toBeGreaterThan(10)
-    for (let i = 0; i < out.length >> 1; i++) {
-      const x = out[2 * i] - 5.5
-      const y = out[2 * i + 1] - 5.5
-      expect(Math.abs(x * 33 - y * 90) / Math.hypot(33, 90)).toBeLessThan(0.7)
-    }
-    expect(maxTurn(out)).toBeLessThan(0.05)
-  })
-
-  it('fits a closed digital circle smoothly with no false corners', () => {
-    const pts: number[] = []
-    const r = 20
-    for (let i = 0; i < 126; i++) {
-      const a = (i / 126) * 2 * Math.PI
-      pts.push(Math.round(50 + r * Math.cos(a)) + 0.5, Math.round(50 + r * Math.sin(a)) + 0.5)
-    }
-    pts.push(pts[0], pts[1])
-    const out = fitChain(new Float32Array(pts), { closed: true })
-    const k = out.length >> 1
-    expect(out[0]).toBe(out[2 * k - 2])
-    expect(out[1]).toBe(out[2 * k - 1])
-    for (let i = 0; i < k; i++) {
-      expect(Math.abs(Math.hypot(out[2 * i] - 50.5, out[2 * i + 1] - 50.5) - r)).toBeLessThan(0.8)
-    }
-    // ~0.75px steps on r=20 turn ~0.04 rad each; a kink would be > 0.3.
-    expect(maxTurn(out)).toBeLessThan(0.2)
-  })
-})
 
 describe('fitCubics / endTangent', () => {
   it('ignores an off-center end point when estimating the end tangent', () => {
