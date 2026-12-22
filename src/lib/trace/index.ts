@@ -1,9 +1,14 @@
 import type { TraceFn, TraceOptions, TraceResult } from '../types'
 import { TraceError } from './pipeline'
+import { decodeError, inspectSource, relabel } from './source'
 import { traceSvgVector } from './vector'
 import type { TraceWorkerRequest, TraceWorkerResponse } from './worker'
 
 export { TraceError } from './pipeline'
+export { checkPicture } from './source'
+
+/** Far beyond the slowest phone: something is stuck. */
+const TIMEOUT_MS = 60_000
 
 let nextRequestId = 1
 
@@ -24,32 +29,41 @@ function isAbortError(err: unknown): boolean {
 export const trace: TraceFn = async (image, options, signal, onProgress) => {
   if (signal?.aborted) throw createAbortError()
 
-  if (await isSvg(image)) {
-    if (signal?.aborted) throw createAbortError()
+  const { type } = await inspectSource(image)
+  if (signal?.aborted) throw createAbortError()
+  const source = relabel(image, type)
+
+  if (type === 'svg') {
     try {
-      return await traceSvgVector(image, options, signal, onProgress)
+      return await traceSvgVector(source, options, signal, onProgress)
     } catch (err) {
       if (signal?.aborted || isAbortError(err)) throw createAbortError()
       // Fall back to rasterize-and-trace when SVG has no vector geometry or fails
     }
-    const source = await rasterizeSvg(image, options.maxSize)
+    const pixels = await rasterize(source, 2 * options.maxSize, true)
     if (signal?.aborted) throw createAbortError()
-    return traceInWorker(source, options, signal, onProgress)
+    return traceInWorker(pixels, options, signal, onProgress)
   }
 
-  return traceInWorker(image, options, signal, onProgress)
+  try {
+    return await traceInWorker(source, options, signal, onProgress)
+  } catch (err) {
+    if (!(err instanceof TraceError && err.problem === 'decode')) throw err
+  }
+  // Some browsers read a format in <img> but not in a worker.
+  let pixels: Blob
+  try {
+    pixels = await rasterize(source, options.maxSize, false)
+  } catch {
+    throw decodeError(type)
+  }
+  if (signal?.aborted) throw createAbortError()
+  return traceInWorker(pixels, options, signal, onProgress)
 }
 
-async function isSvg(blob: Blob): Promise<boolean> {
-  if (blob.type.includes('svg')) return true
-  if (blob.type && blob.type !== 'text/xml' && blob.type !== 'application/xml' && blob.type !== 'text/plain') return false
-  const head = await blob.slice(0, 512).text()
-  return /<svg[\s>]/i.test(head)
-}
-
-/** Rasterize SVG to PNG at longest side = 2 * maxSize (crisp after downscale), on white. */
-async function rasterizeSvg(blob: Blob, maxSize: number): Promise<Blob> {
-  const url = URL.createObjectURL(blob.type.includes('svg') ? blob : new Blob([blob], { type: 'image/svg+xml' }))
+/** Draw a picture through <img> and return it as PNG, `side` px long; never enlarged unless vector. */
+async function rasterize(blob: Blob, side: number, vector: boolean): Promise<Blob> {
+  const url = URL.createObjectURL(blob)
   try {
     const img = new Image()
     img.decoding = 'async'
@@ -57,22 +71,20 @@ async function rasterizeSvg(blob: Blob, maxSize: number): Promise<Blob> {
     await img.decode()
     const w0 = img.naturalWidth || 1024
     const h0 = img.naturalHeight || 1024
-    const scale = (2 * maxSize) / Math.max(w0, h0)
-    const w = Math.max(1, Math.round(w0 * scale))
-    const h = Math.max(1, Math.round(h0 * scale))
+    const scale = side / Math.max(w0, h0)
+    const k = vector ? scale : Math.min(1, scale)
     const canvas = document.createElement('canvas')
-    canvas.width = w
-    canvas.height = h
+    canvas.width = Math.max(1, Math.round(w0 * k))
+    canvas.height = Math.max(1, Math.round(h0 * k))
     const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('The source image could not be decoded.')
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, w, h)
-    ctx.drawImage(img, 0, 0, w, h)
-    return await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('The source image could not be decoded.'))), 'image/png'),
-    )
-  } catch (err) {
-    throw err instanceof Error && err.message.includes('decoded') ? err : new Error('The source image could not be decoded.')
+    if (!ctx) throw decodeError('unknown')
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!png) throw decodeError('unknown')
+    return png
+  } catch {
+    throw decodeError('unknown')
   } finally {
     URL.revokeObjectURL(url)
   }
@@ -97,8 +109,15 @@ const traceInWorker = (
     const id = nextRequestId++
     let settled = false
     let worker: Worker | null = null
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(new TraceError('Tracing took too long.', [], 'timeout'))
+    }, TIMEOUT_MS)
 
     const cleanup = (): void => {
+      clearTimeout(timer)
       if (signal) {
         signal.removeEventListener('abort', onAbort)
       }
@@ -165,7 +184,7 @@ const traceInWorker = (
         cleanup()
         reject(
           msg.warnings
-            ? new TraceError(msg.message, msg.warnings)
+            ? new TraceError(msg.message, msg.warnings, msg.problem)
             : new Error(msg.message),
         )
       }

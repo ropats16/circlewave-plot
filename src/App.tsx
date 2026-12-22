@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Ch
 import { Choice } from './components/Choice'
 import { Disclosure } from './components/Disclosure'
 import { FixPanel } from './components/FixPanel'
-import { canDraw } from './components/messages'
+import { canDraw, pictureError } from './components/messages'
 import { PageBackground } from './components/PageBackground'
 import { Pictures, SavedPictures } from './components/Pictures'
 import { Playback } from './components/Playback'
@@ -10,6 +10,7 @@ import { isSample, loadSample, SAMPLES, type Sample } from './components/samples
 import { SaveVideo } from './components/SaveVideo'
 import { Stage } from './components/Stage'
 import { usePipeline } from './components/usePipeline'
+import { checkPicture } from './lib/trace'
 import { deleteImage, listImages, loadSettings, saveImage, saveSettings } from './lib/storage'
 import { ACCEPTED_INPUT_ATTR, DEFAULT_APP_SETTINGS, DEFAULT_TRACE_FIX, validateUploadFile } from './lib/storage/helpers'
 import type { AppSettings, AspectPreset, LookId, Picture, StoredImage } from './lib/types'
@@ -129,10 +130,20 @@ export default function App() {
         setError(valid.error)
         return
       }
+      setError(null)
+      const request = `add:${Date.now()}:${Math.random()}`
+      wanted.current = request
+      try {
+        await checkPicture(file)
+      } catch (err) {
+        if (wanted.current === request) setError(pictureError(err))
+        return
+      }
       try {
         const stored = await saveImage(file)
         setImages(await listImages())
-        await open(stored)
+        // Whatever was picked meanwhile is what they want to see.
+        if (wanted.current === request) await open(stored)
       } catch (err) {
         console.error(err)
         setError('That picture could not be added. Please try again.')

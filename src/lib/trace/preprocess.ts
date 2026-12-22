@@ -1,5 +1,3 @@
-import type { TraceMode } from '../types'
-
 export interface ImageStats {
   histogram: Uint32Array
   min: number
@@ -44,6 +42,39 @@ export function rgbaToGrayscale(
     gray[i] = (54 * r + 183 * g + 19 * b + 128) >> 8
   }
   return gray
+}
+
+/**
+ * Put see-through art on a plain backdrop, in place: white, or black when the
+ * art itself is light and would vanish on white.
+ */
+export function flattenAlpha(rgba: Uint8ClampedArray): void {
+  let seen = 0
+  let light = 0
+  let dark = 0
+  let clear = false
+  for (let o = 0; o < rgba.length; o += 4) {
+    if (rgba[o + 3] < 255) {
+      clear = true
+      break
+    }
+  }
+  if (!clear) return
+  for (let o = 0; o < rgba.length; o += 4) {
+    const a = rgba[o + 3] / 255
+    if (a === 0) continue
+    const v = 0.3 * rgba[o] + 0.59 * rgba[o + 1] + 0.11 * rgba[o + 2]
+    seen += a
+    if (v > 170) light += a
+    else if (v < 100) dark += a
+  }
+  const back = light > 0.7 * seen && dark < 0.08 * seen ? 0 : 255
+  for (let o = 0; o < rgba.length; o += 4) {
+    const a = rgba[o + 3]
+    if (a === 255) continue
+    for (let c = o; c < o + 3; c++) rgba[c] = (rgba[c] * a + back * (255 - a)) / 255
+    rgba[o + 3] = 255
+  }
 }
 
 /** Invert an 8-bit grayscale buffer (255 - v). */
@@ -126,7 +157,7 @@ export function computeOtsu(hist: Uint32Array, totalPixels: number): {
   return { threshold, separability }
 }
 
-/** Compute summary histogram statistics for mode detection and diagnostics. */
+/** Compute summary histogram statistics for diagnostics. */
 export function analyzeImage(gray: Uint8Array): ImageStats {
   const n = gray.length
   const hist = computeHistogram(gray)
@@ -205,134 +236,4 @@ export function analyzeImage(gray: Uint8Array): ImageStats {
     otsuSeparability,
     lowContrast,
   }
-}
-
-/**
- * Resolve 'auto' mode into 'lineart' or 'photo' using histogram bimodality,
- * near-background dominance, and off-white paper peak detection.
- */
-export function resolveMode(
-  mode: TraceMode,
-  gray: Uint8Array,
-  invert: boolean,
-): Exclude<TraceMode, 'auto'> {
-  if (mode !== 'auto') return mode
-
-  const effective = invert ? invertGrayscale(gray) : gray
-  const stats = analyzeImage(effective)
-
-  // Clear near-white canvas (drawings, sketches, logos, icons).
-  if (stats.nearWhiteFrac >= 0.55) return 'lineart'
-
-  // Strongly bimodal dark/light histogram (silhouettes, high-contrast graphics).
-  if (stats.extremeFrac >= 0.72 && stats.midtoneFrac <= 0.25) return 'lineart'
-  if (
-    stats.otsuSeparability >= 0.75 &&
-    stats.midtoneFrac <= 0.35 &&
-    stats.dynamicRange >= 60
-  ) {
-    return 'lineart'
-  }
-
-  // Off-white / cream paper sketch: dominant light histogram peak.
-  const n = effective.length
-  if (n > 0) {
-    let modeBin = 0
-    let modeCount = 0
-    for (let i = 180; i < 256; i++) {
-      if (stats.histogram[i] > modeCount) {
-        modeCount = stats.histogram[i]
-        modeBin = i
-      }
-    }
-    if (modeBin >= 185) {
-      let aroundPeak = 0
-      const lo = Math.max(0, modeBin - 25)
-      const hi = Math.min(255, modeBin + 25)
-      for (let i = lo; i <= hi; i++) aroundPeak += stats.histogram[i]
-      if (aroundPeak / n >= 0.55) return 'lineart'
-    }
-  }
-
-  return 'photo'
-}
-
-/**
- * Detect light-lines-on-dark-background images (e.g. gold/white line art on black)
- * so auto mode can invert them without inverting large dark silhouettes on white.
- */
-export function shouldAutoInvert(
-  gray: Uint8Array,
-  width: number,
-  height: number,
-  stats?: ImageStats,
-): boolean {
-  const n = width * height
-  if (n === 0 || gray.length !== n) return false
-
-  const st = stats ?? analyzeImage(gray)
-  if (st.dynamicRange < 40) return false
-  if (st.nearWhiteFrac >= 0.25) return false
-
-  // Majority of image must be dark background (<= 55)
-  let darkPixels = 0
-  for (let i = 0; i <= 55; i++) darkPixels += st.histogram[i]
-  const darkFrac = darkPixels / n
-  if (darkFrac < 0.55) return false
-
-  // Sample outer border band (4% inset) to distinguish dark-background line art
-  // from a large dark solid silhouette on a light canvas.
-  const minDim = Math.min(width, height)
-  const band = Math.max(2, Math.min(24, Math.round(minDim * 0.04)))
-  let borderTotal = 0
-  let borderDark = 0
-  const stride = Math.max(1, Math.floor(minDim / 256))
-
-  for (let y = 0; y < height; y += stride) {
-    const row = y * width
-    const inYBand = y < band || y >= height - band
-    if (inYBand) {
-      for (let x = 0; x < width; x += stride) {
-        borderTotal++
-        if (gray[row + x] <= 60) borderDark++
-      }
-    } else {
-      for (let x = 0; x < band && x < width; x += stride) {
-        borderTotal++
-        if (gray[row + x] <= 60) borderDark++
-      }
-      for (let x = Math.max(band, width - band); x < width; x += stride) {
-        borderTotal++
-        if (gray[row + x] <= 60) borderDark++
-      }
-    }
-  }
-  if (borderTotal === 0 || borderDark / borderTotal < 0.65) return false
-
-  // Verify the brighter minority forms clean foreground above Otsu threshold
-  const t = st.otsuThreshold
-  let bgSum = 0
-  let bgCnt = 0
-  let fgSum = 0
-  let fgCnt = 0
-  for (let i = 0; i < 256; i++) {
-    const c = st.histogram[i]
-    if (c === 0) continue
-    if (i <= t) {
-      bgSum += i * c
-      bgCnt += c
-    } else {
-      fgSum += i * c
-      fgCnt += c
-    }
-  }
-  if (bgCnt === 0 || fgCnt === 0) return false
-  const fgFrac = fgCnt / n
-  if (fgFrac < 0.0005 || fgFrac > 0.45) return false
-  const meanBg = bgSum / bgCnt
-  const meanFg = fgSum / fgCnt
-  if (meanFg - meanBg < 55) return false
-
-  // Only auto-invert when the inverted image actually classifies as lineart
-  return resolveMode('auto', gray, true) === 'lineart'
 }
