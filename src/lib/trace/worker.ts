@@ -1,6 +1,7 @@
 import type { TraceOptions, TraceResult, TraceWarning } from '../types'
-import { TraceError, traceGrayscale } from './pipeline'
-import { rgbaToGrayscale } from './preprocess'
+import { TraceError, traceGrayscale, type TraceProblem } from './pipeline'
+import { elongation } from './photo'
+import { flattenAlpha, rgbaToGrayscale } from './preprocess'
 
 export interface TraceWorkerRequest {
   id: number
@@ -11,7 +12,7 @@ export interface TraceWorkerRequest {
 export type TraceWorkerResponse =
   | { type: 'progress'; id: number; p: number; stage: string }
   | { type: 'result'; id: number; result: TraceResult }
-  | { type: 'error'; id: number; message: string; warnings?: TraceWarning[] }
+  | { type: 'error'; id: number; message: string; warnings?: TraceWarning[]; problem?: TraceProblem }
 
 interface WorkerScope {
   onmessage: ((ev: MessageEvent<TraceWorkerRequest>) => void) | null
@@ -28,7 +29,11 @@ async function decodeWithOrientation(image: Blob): Promise<ImageBitmap> {
   try {
     return await createImageBitmap(image, { imageOrientation: 'from-image' })
   } catch {
-    return await createImageBitmap(image)
+    try {
+      return await createImageBitmap(image)
+    } catch {
+      throw new TraceError('The source image could not be decoded.', [], 'decode')
+    }
   }
 }
 
@@ -48,7 +53,9 @@ async function handleTrace(req: TraceWorkerRequest): Promise<void> {
     }
 
     const longest = Math.max(srcW, srcH)
-    const scale = longest > maxSize ? maxSize / longest : 1
+    // A panorama or tall screenshot keeps some thickness.
+    const limit = maxSize * elongation(srcW, srcH)
+    const scale = longest > limit ? limit / longest : 1
     const w = Math.max(1, Math.round(srcW * scale))
     const h = Math.max(1, Math.round(srcH * scale))
 
@@ -58,19 +65,18 @@ async function handleTrace(req: TraceWorkerRequest): Promise<void> {
       throw new Error('Could not acquire 2D context on OffscreenCanvas.')
     }
 
-    // Composite any transparency onto solid white
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, w, h)
+    ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(bitmap, 0, 0, w, h)
     bitmap.close()
     bitmap = null
 
     const imgData = ctx.getImageData(0, 0, w, h)
+    flattenAlpha(imgData.data)
     const gray = rgbaToGrayscale(imgData.data, w, h)
 
     const pure = traceGrayscale(gray, w, h, options, (p, stage) => {
       postProgress(id, p, stage)
-    })
+    }, imgData.data)
 
     postProgress(id, 0.96, 'ghost')
     const { minX, minY, maxX, maxY } = pure.box
@@ -121,7 +127,8 @@ async function handleTrace(req: TraceWorkerRequest): Promise<void> {
     const message =
       err instanceof Error ? err.message : 'Unexpected error while tracing image.'
     const warnings = err instanceof TraceError ? err.warnings : undefined
-    workerSelf.postMessage({ type: 'error', id, message, warnings })
+    const problem = err instanceof TraceError ? err.problem : undefined
+    workerSelf.postMessage({ type: 'error', id, message, warnings, problem })
   }
 }
 

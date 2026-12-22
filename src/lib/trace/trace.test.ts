@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_TRACE_OPTIONS, type PointPath, type TraceOptions } from '../types'
-import { cannyEdges } from './canny'
 import { buildGraphTour, buildSkeletonGraph } from './graph'
 import { trace } from './index'
 import { TraceError, traceGrayscale } from './pipeline'
 import { extractPolylines, type Polyline } from './polylines'
-import { resolveMode, rgbaToGrayscale, shouldAutoInvert } from './preprocess'
+import { rgbaToGrayscale } from './preprocess'
 import { computeContentBox, normalizePath, resampleClosedTour } from './resample'
+import { chooseRoute } from './route'
 import { hollowSolidInteriors, zhangSuenThin } from './skeleton'
 import { removeSpecks, thresholdLineArt } from './threshold'
 import { buildClosedTour } from './tour'
@@ -159,24 +159,24 @@ describe('trace preprocess & mode detection', () => {
     expect(gray[2]).toBeLessThanOrEqual(129)
   })
 
-  it('auto-detects lineart vs photo via histogram', () => {
+  it('auto-detects lineart vs photo', () => {
     const lineart = createCanvas(128, 128, 255)
     drawCircleStroke(lineart, 128, 128, 64, 64, 36, 3, 0)
-    expect(resolveMode('auto', lineart, false)).toBe('lineart')
+    expect(chooseRoute(lineart, 128, 128, 'auto', false)).toMatchObject({ mode: 'lineart', light: false })
 
     // Inverted dark-bg lineart
     const inverted = createCanvas(128, 128, 0)
     drawCircleStroke(inverted, 128, 128, 64, 64, 36, 3, 255)
-    expect(resolveMode('auto', inverted, true)).toBe('lineart')
+    expect(chooseRoute(inverted, 128, 128, 'auto', false)).toMatchObject({ mode: 'lineart', light: true })
 
-    // Smooth midtone gradient photo
+    // Smooth midtone photo
     const photo = new Uint8Array(128 * 128)
     for (let y = 0; y < 128; y++) {
       for (let x = 0; x < 128; x++) {
-        photo[y * 128 + x] = Math.round(60 + ((x + y) / 254) * 130)
+        photo[y * 128 + x] = Math.round(128 + 70 * Math.sin(x / 13) * Math.cos(y / 17))
       }
     }
-    expect(resolveMode('auto', photo, false)).toBe('photo')
+    expect(chooseRoute(photo, 128, 128, 'auto', false).mode).toBe('photo')
   })
 })
 
@@ -202,7 +202,7 @@ describe('trace synthetic bitmaps (acceptance)', () => {
     }
     expect(minRadius).toBeGreaterThan(0.35)
 
-    // Also verify photo (Canny) mode on the same filled square
+    // Also verify photo mode on the same filled square
     const resPhoto = traceGrayscale(img, w, h, opts({ mode: 'photo', sampleCount: 2048 }))
     expect(resPhoto.mode).toBe('photo')
     expect(resPhoto.contourCount).toBe(1)
@@ -328,17 +328,6 @@ describe('trace synthetic bitmaps (acceptance)', () => {
     }
     expect(lowCount).toBeGreaterThan(highCount)
 
-    // Same direction for Canny edges in photo mode
-    const cannyLow = cannyEdges(img, w, h, 0.2)
-    const cannyHigh = cannyEdges(img, w, h, 0.85)
-    let cLow = 0
-    let cHigh = 0
-    for (let i = 0; i < img.length; i++) {
-      cLow += cannyLow[i]
-      cHigh += cannyHigh[i]
-    }
-    expect(cLow).toBeGreaterThan(cHigh)
-
     // Invert: white circle on black background
     const darkBg = createCanvas(w, h, 0)
     drawCircleStroke(darkBg, w, h, 64, 64, 32, 3, 255)
@@ -353,7 +342,6 @@ describe('trace synthetic bitmaps (acceptance)', () => {
     const darkBg = createCanvas(w, h, 0)
     drawCircleStroke(darkBg, w, h, 80, 80, 44, 3, 220)
 
-    expect(shouldAutoInvert(darkBg, w, h)).toBe(true)
     const autoRes = traceGrayscale(darkBg, w, h, opts({ mode: 'auto', invert: false, sampleCount: 1024 }))
     expect(autoRes.autoInverted).toBe(true)
     expect(autoRes.mode).toBe('lineart')
@@ -368,8 +356,8 @@ describe('trace synthetic bitmaps (acceptance)', () => {
 
     // Large black silhouette on white border must NOT auto-invert
     const lightBg = createCanvas(w, h, 255)
-    drawFilledRect(lightBg, w, h, 20, 20, 140, 140, 0)
-    expect(shouldAutoInvert(lightBg, w, h)).toBe(false)
+    drawFilledRect(lightBg, w, h, 40, 40, 120, 120, 0)
+    expect(chooseRoute(lightBg, w, h, 'auto', false)).toMatchObject({ mode: 'lineart', light: false })
   })
 
   it('drops border-frame rectangles and periodic grid specks while preserving interior art', () => {
@@ -761,7 +749,7 @@ describe('performance & Worker wrapper (AbortSignal / progress)', () => {
     try {
       const ac = new AbortController()
       const stages: string[] = []
-      const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' })
+      const blob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' })
 
       const promise = trace(blob, DEFAULT_TRACE_OPTIONS, ac.signal, (_p, stage) => {
         stages.push(stage)

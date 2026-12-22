@@ -21,7 +21,7 @@ import {
 } from './index'
 
 describe('validateUploadFile', () => {
-  it('accepts valid image types within 20 MB', () => {
+  it('accepts valid image types within the size limit', () => {
     expect(validateUploadFile({ name: 'sketch.png', type: 'image/png', size: 1024 })).toEqual({
       ok: true,
       error: null,
@@ -34,6 +34,11 @@ describe('validateUploadFile', () => {
       ok: true,
       error: null,
     })
+  })
+
+  it('leaves other picture formats to the content check', () => {
+    expect(validateUploadFile({ name: 'IMG_0001.HEIC', type: '', size: 9 }).ok).toBe(true)
+    expect(validateUploadFile({ name: 'funny.gif', type: 'image/gif', size: 9 }).ok).toBe(true)
   })
 
   it('rejects empty, oversized, or unsupported files', () => {

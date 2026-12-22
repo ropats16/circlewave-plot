@@ -1,18 +1,12 @@
 import type { AppSettings, AspectPreset, LookId, TraceMode } from '../types'
 import { ASPECTS, DEFAULT_TRACE_OPTIONS } from '../types'
 
-export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024 // 20 MB
+/** Phone photos of 48 MP reach about 25 MB. */
+export const MAX_UPLOAD_BYTES = 40 * 1024 * 1024
 
-export const ACCEPTED_MIME_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/svg+xml',
-])
+const IMAGE_EXTENSION = /\.(png|jpe?g|jfif|webp|gif|avif|heic|heif|bmp|ico|tiff?|svg)$/
 
-export const ACCEPTED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg'])
-
-export const ACCEPTED_INPUT_ATTR = '.png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml'
+export const ACCEPTED_INPUT_ATTR = 'image/*,.svg,.heic,.heif'
 
 export const DEFAULT_TRACE_FIX: AppSettings['trace'] = {
   mode: DEFAULT_TRACE_OPTIONS.mode,
@@ -41,30 +35,16 @@ export interface FileValidationResult {
   error: string | null
 }
 
-/** Validate uploaded image type (PNG/JPG/WebP/SVG) and size (<= 20 MB). */
+/** Turn away what is clearly not a picture, or too big; `checkPicture` reads the rest. */
 export function validateUploadFile(file: FileLike): FileValidationResult {
-  if (file.size <= 0) {
-    return { ok: false, error: 'The selected file is empty.' }
-  }
+  if (file.size <= 0) return { ok: false, error: 'This file is empty. Pick another picture.' }
   if (file.size > MAX_UPLOAD_BYTES) {
-    const mb = (file.size / (1024 * 1024)).toFixed(1)
-    return { ok: false, error: `File is ${mb} MB. Maximum allowed size is 20 MB.` }
+    const mb = Math.ceil(file.size / (1024 * 1024))
+    return { ok: false, error: `This picture is ${mb} MB. The most we can take is ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.` }
   }
-
-  const mime = file.type.toLowerCase().trim()
-  const extMatch = file.name.toLowerCase().match(/(\.[a-z0-9]+)$/)
-  const ext = extMatch ? extMatch[1] : ''
-
-  const mimeValid = mime !== '' && ACCEPTED_MIME_TYPES.has(mime)
-  const extValid = ext !== '' && ACCEPTED_EXTENSIONS.has(ext)
-
-  if (!mimeValid && !extValid) {
-    return {
-      ok: false,
-      error: 'Unsupported format. Please upload a PNG, JPG, WebP, or SVG image.',
-    }
+  if (!file.type.toLowerCase().startsWith('image/') && !IMAGE_EXTENSION.test(file.name.toLowerCase())) {
+    return { ok: false, error: 'That is not a picture we can open. Try a JPG or PNG.' }
   }
-
   return { ok: true, error: null }
 }
 
