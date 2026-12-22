@@ -1,5 +1,6 @@
 import type { PointPath, TraceOptions, TraceResult, TraceWarning } from '../types'
 import { TraceError } from './pipeline'
+import { flattenPath, polylineSampler, type PathSampler } from './pathSampler'
 import type { Polyline } from './polylines'
 import { rgbaToGrayscale } from './preprocess'
 import {
@@ -15,6 +16,8 @@ const TARGET_LONGEST_SIDE = 2048
 const TARGET_STEP_PX = 0.5
 const MAX_SAMPLES_PER_SUBPATH = 65536
 const MAX_TOTAL_SAMPLES = 300000
+/** Longest stretch of work before letting the page draw. */
+const MAX_BUSY_MS = 30
 const MAX_USE_DEPTH = 6
 const MAX_USE_EXPANSIONS = 500
 
@@ -1569,27 +1572,57 @@ function getElementToViewportMatrix(
   return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
 }
 
+/** Px per unit of an element's coordinates, along its more stretched axis. */
+function matrixScale(m: { a: number; b: number; c: number; d: number }): number {
+  return Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d), 1e-6)
+}
+
+/** Samples an element the browser has to measure (circles, rects, ...). */
+function elementSampler(el: SVGGeometryElement): PathSampler | null {
+  try {
+    return { length: el.getTotalLength(), at: (distance) => el.getPointAtLength(distance) }
+  } catch {
+    return null
+  }
+}
+
+/** Vertices of a <polyline> or <polygon>, closed for the latter. */
+function polyPoints(el: SVGGeometryElement, closed: boolean): number[] {
+  const raw = el.getAttribute('points') ?? ''
+  const points: number[] = []
+  let pos = 0
+  for (let r = readNumberAt(raw, pos); r; r = readNumberAt(raw, pos)) {
+    points.push(r.value)
+    pos = r.next
+  }
+  if (points.length % 2) points.pop()
+  if (closed && points.length) points.push(points[0], points[1])
+  return points
+}
+
+/** Call often; it lets the page draw and respond once it has been busy a while. */
+function createPauser(signal?: AbortSignal): () => Promise<void> {
+  let since = performance.now()
+  return async () => {
+    if (performance.now() - since < MAX_BUSY_MS) return
+    await new Promise((resolve) => setTimeout(resolve))
+    checkAborted(signal)
+    since = performance.now()
+  }
+}
+
 function sampleSingleGeometry(
-  el: SVGGeometryElement,
+  sampler: PathSampler | null,
   matrix: { a: number; b: number; c: number; d: number; e: number; f: number },
   isClosed: boolean,
   remainingSampleBudget: number,
 ): { polylines: Polyline[]; samplesUsed: number } {
-  let totalLen = 0
-  try {
-    totalLen = el.getTotalLength()
-  } catch {
-    return { polylines: [], samplesUsed: 0 }
-  }
-  if (!Number.isFinite(totalLen) || totalLen <= 1e-6) {
+  const totalLen = sampler?.length ?? 0
+  if (!sampler || !Number.isFinite(totalLen) || totalLen <= 1e-6) {
     return { polylines: [], samplesUsed: 0 }
   }
 
-  const ctmScale = Math.max(
-    Math.hypot(matrix.a, matrix.b),
-    Math.hypot(matrix.c, matrix.d),
-    1e-6,
-  )
+  const ctmScale = matrixScale(matrix)
   const approxScreenLen = totalLen * ctmScale
   if (approxScreenLen < 0.5) {
     return { polylines: [], samplesUsed: 0 }
@@ -1616,7 +1649,7 @@ function sampleSingleGeometry(
       : i === steps
         ? totalLen
         : (i / steps) * totalLen
-    const p = el.getPointAtLength(dist)
+    const p = sampler.at(dist)
     pts[2 * i] = matrix.a * p.x + matrix.c * p.y + matrix.e
     pts[2 * i + 1] = matrix.b * p.x + matrix.d * p.y + matrix.f
   }
@@ -1627,11 +1660,12 @@ function sampleSingleGeometry(
   return { polylines, samplesUsed: count }
 }
 
-function sampleGeometryElement(
+async function sampleGeometryElement(
   el: SVGGeometryElement,
   rootRect: DOMRect,
   remainingSampleBudget: number,
-): { polylines: Polyline[]; samplesUsed: number } {
+  pause: () => Promise<void>,
+): Promise<{ polylines: Polyline[]; samplesUsed: number }> {
   const tag = el.localName.toLowerCase()
   const matrix = getElementToViewportMatrix(el, rootRect)
 
@@ -1647,47 +1681,25 @@ function sampleGeometryElement(
     }
 
     const subpaths = splitSvgPathData(rawD)
-    if (subpaths.length <= 1) {
-      const closed = subpaths.length === 1 ? subpaths[0].closed : false
-      return sampleSingleGeometry(el, matrix, closed, remainingSampleBudget)
+    if (subpaths.length === 0) {
+      return sampleSingleGeometry(elementSampler(el), matrix, false, remainingSampleBudget)
     }
-
-    // Multiple subpaths: sample each subpath individually using a sibling <path>
-    // so it inherits the exact same CTM and transforms.
-    const parent = el.parentNode
-    if (!parent) {
-      return sampleSingleGeometry(el, matrix, false, remainingSampleBudget)
-    }
-
-    const tempPath = document.createElementNS(SVG_NS, 'path')
-    const tf = el.getAttribute('transform')
-    if (tf) tempPath.setAttribute('transform', tf)
-    parent.insertBefore(tempPath, el.nextSibling)
 
     const out: Polyline[] = []
     let used = 0
-    try {
-      const tempMatrix = getElementToViewportMatrix(tempPath, rootRect)
-      for (const sub of subpaths) {
-        if (remainingSampleBudget - used < 4) break
-        tempPath.setAttribute('d', sub.d)
-        const res = sampleSingleGeometry(
-          tempPath,
-          tempMatrix,
-          sub.closed,
-          remainingSampleBudget - used,
-        )
-        used += res.samplesUsed
-        for (const p of res.polylines) out.push(p)
-      }
-    } finally {
-      tempPath.remove()
+    for (const sub of subpaths) {
+      if (remainingSampleBudget - used < 4) break
+      const res = sampleSingleGeometry(polylineSampler(flattenPath(sub.d, matrixScale(matrix))), matrix, sub.closed, remainingSampleBudget - used)
+      used += res.samplesUsed
+      for (const p of res.polylines) out.push(p)
+      await pause()
     }
     return { polylines: out, samplesUsed: used }
   }
 
   const isClosed = CLOSED_SHAPE_TAGS.has(tag)
-  return sampleSingleGeometry(el, matrix, isClosed, remainingSampleBudget)
+  const sampler = tag === 'polyline' || tag === 'polygon' ? polylineSampler(polyPoints(el, isClosed)) : elementSampler(el)
+  return sampleSingleGeometry(sampler, matrix, isClosed, remainingSampleBudget)
 }
 
 function isBackdropRect(
@@ -1920,9 +1932,10 @@ export async function traceSvgVector(
     const rootRect = svg.getBoundingClientRect()
     const geomEls = Array.from(svg.querySelectorAll(GEOMETRY_SELECTOR))
     let remainingBudget = MAX_TOTAL_SAMPLES
+    const pause = createPauser(signal)
 
     for (let i = 0; i < geomEls.length; i++) {
-      if ((i & 15) === 0) checkAborted(signal)
+      await pause()
       if (remainingBudget < 4) {
         // Never silently drop geometry: let the caller fall back to raster tracing.
         throw new Error('SVG too complex for vector sampling')
@@ -1936,10 +1949,11 @@ export async function traceSvgVector(
       const vis = isElementVisible(el, svg)
       if (!vis.visible) continue
 
-      const { polylines, samplesUsed } = sampleGeometryElement(
+      const { polylines, samplesUsed } = await sampleGeometryElement(
         el,
         rootRect,
         remainingBudget,
+        pause,
       )
       remainingBudget -= samplesUsed
       if (polylines.length === 0) continue
