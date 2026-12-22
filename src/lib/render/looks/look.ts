@@ -41,8 +41,9 @@ export interface Look {
   /** Things that move slowly behind the drawing: a function of `time` (seconds)
    *  alone, so preview and saved video match. */
   drift?(ctx: Canvas2DContext, stage: Stage, time: number): void
-  /** The app page behind the video, `focus` being the video's center. */
-  page(ctx: Canvas2DContext, width: number, height: number, focus: Point2D): void
+  /** The app page behind the video, `focus` being the video's center
+   *  and `free` the width right of the title. */
+  page(ctx: Canvas2DContext, width: number, height: number, focus: Point2D, free?: number): void
   machine(ctx: Canvas2DContext, m: Machine, alpha: number): void
 }
 

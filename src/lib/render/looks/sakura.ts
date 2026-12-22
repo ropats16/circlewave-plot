@@ -161,8 +161,8 @@ function tree(ctx: Canvas2DContext, t: Tree): void {
 
 /** Pale paper with a branch from the top right and one from the bottom left.
  *  `u` sets their size, `opacity` how much they stand out, `lift` how far the lower
- *  one starts above the bottom edge. */
-function grove(ctx: Canvas2DContext, w: number, h: number, u: number, opacity: number, lift = u * 0.05): void {
+ *  one starts above the bottom edge, `top` the size of the upper one. */
+function grove(ctx: Canvas2DContext, w: number, h: number, u: number, opacity: number, lift = u * 0.05, top = u): void {
   const g = ctx.createLinearGradient(0, 0, w * 0.3, h)
   g.addColorStop(0, '#fdfafa')
   g.addColorStop(1, '#f6eff1')
@@ -174,7 +174,7 @@ function grove(ctx: Canvas2DContext, w: number, h: number, u: number, opacity: n
   const l = get2DContext(layer)
   if (layer && l) {
     l.scale(a, d)
-    tree(l, { x: w + u * 0.03, y: u * 0.03, angle: 2.62, length: u * 0.7, width: u * 0.026, seed: 41, bloom: 0.66, blossom: u * 0.052 })
+    tree(l, { x: w + top * 0.03, y: top * 0.03, angle: 2.62, length: top * 0.7, width: top * 0.026, seed: 41, bloom: 0.66, blossom: top * 0.052 })
     tree(l, { x: -u * 0.03, y: h - lift, angle: -0.42, length: u * 0.5, width: u * 0.021, seed: 12, bloom: 0.62, blossom: u * 0.047 })
     ctx.save()
     ctx.globalAlpha = opacity
@@ -229,9 +229,11 @@ export const sakura: Look = {
     }
   },
 
-  page(ctx, w, h) {
-    // Small enough to stay beside the controls, not behind their words.
-    grove(ctx, w, h, Math.min(w, h) * 0.47, 0.62)
+  page(ctx, w, h, _focus, free = w) {
+    // Small enough to stay beside the controls, not behind their words: the upper
+    // branch reaches 0.86 of its size to the left.
+    const u = Math.min(w, h) * 0.47
+    grove(ctx, w, h, u, 0.62, u * 0.05, Math.min(u, free / 0.9))
   },
 
   machine(ctx, { x, y, pen, unit }, alpha) {
