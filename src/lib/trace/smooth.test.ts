@@ -235,10 +235,11 @@ describe('graph polish keeps topology and exact retraces', () => {
     for (let y = 5; y < 20; y++) skel[y * w + 29] = 1
     for (let y = 21; y < 35; y++) skel[y * w + 30] = 1
 
-    const merged = buildSkeletonGraph(skel, w, h, { minLength: 4, smoothSigma: 0 })
+    const merged = buildSkeletonGraph(skel, w, h, { minLength: 4, smoothSigma: 0, fitTolerance: 0 })
     const unmerged = buildSkeletonGraph(skel, w, h, {
       minLength: 4,
       smoothSigma: 0,
+      fitTolerance: 0,
       junctionMergeLength: 0,
     })
     expect(unmerged.componentCount).toBe(1)

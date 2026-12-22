@@ -195,6 +195,135 @@ export function refineCenterline(
   return out
 }
 
+/**
+ * Stroke center and width at every chain point. From each point the profile
+ * along the local normal is first climbed to the nearest ink ridge (skeleton
+ * pixels often sit on the stroke's edge), then walked out to where the ink ends
+ * or starts rising into a neighbouring stroke; the center is the centroid of
+ * the ink above that floor. Width is 0 where no clean cross-section exists
+ * (solid fills, crossings); such points follow their neighbours' offset.
+ */
+export function measureCenterline(
+  pts: Float32Array,
+  ink: InkMap,
+  closed: boolean,
+  /** Rough stroke width (px), sizes the probe and the normal window. */
+  strokeWidth = 3,
+): { pts: Float32Array; width: Float32Array } {
+  const n = pts.length >> 1
+  const out = new Float32Array(pts)
+  const width = new Float32Array(n)
+  if (n < 2) return { pts: out, width }
+  const m = closed ? n - 1 : n
+  const step = 0.5
+  const radius = Math.max(12, 1.5 * strokeWidth)
+  const maxShift = Math.max(2, strokeWidth / 4)
+  const span = Math.max(3, Math.round(strokeWidth / 2))
+  const at = (i: number): number => (closed ? ((i % m) + m) % m : i < 0 ? 0 : i >= n ? n - 1 : i)
+  const offset = new Float32Array(m).fill(NaN)
+  const normal = new Float32Array(2 * m)
+  const cs: number[] = []
+  const ts: number[] = []
+  for (let i = 0; i < m; i++) {
+    const a = at(i - span)
+    const b = at(i + span)
+    const tx = pts[2 * b] - pts[2 * a]
+    const ty = pts[2 * b + 1] - pts[2 * a + 1]
+    const tl = Math.hypot(tx, ty)
+    if (tl < 1e-6) continue
+    const nx = -ty / tl
+    const ny = tx / tl
+    normal[2 * i] = nx
+    normal[2 * i + 1] = ny
+    const px = pts[2 * i]
+    const py = pts[2 * i + 1]
+    let t0 = 0
+    const c0 = sampleCov(ink, px, py)
+    let peak = c0
+    for (let dir = -1; dir <= 1 && c0 < 0.999; dir += 2) {
+      let c = c0
+      for (let t = step; t <= 1.5; t += step) {
+        const v = sampleCov(ink, px + dir * t * nx, py + dir * t * ny)
+        if (v < c) break
+        c = v
+        if (v > peak + 1e-3) {
+          peak = v
+          t0 = dir * t
+        }
+      }
+    }
+    if (peak < 0.25) continue
+    cs.length = ts.length = 0
+    cs.push(peak)
+    ts.push(t0)
+    let floor = 0
+    let ok = true
+    for (let dir = -1; dir <= 1 && ok; dir += 2) {
+      let low = peak
+      let exited = false
+      for (let t = step; t <= radius; t += step) {
+        const v = sampleCov(ink, px + (t0 + dir * t) * nx, py + (t0 + dir * t) * ny)
+        if (v < 0.12 * peak) {
+          low = 0
+          exited = true
+          break
+        }
+        if (v > low + 0.08 && low < 0.8 * peak) {
+          exited = true
+          break
+        }
+        if (v < low) low = v
+        cs.push(v)
+        ts.push(t0 + dir * t)
+      }
+      if (!exited) ok = false
+      if (low > floor) floor = low
+    }
+    if (!ok) continue
+    let sw = 0
+    let st = 0
+    let area = 0
+    for (let k = 0; k < cs.length; k++) {
+      area += cs[k]
+      const w = cs[k] - floor
+      if (w <= 0) continue
+      sw += w
+      st += w * ts[k]
+    }
+    if (sw <= 1e-9) continue
+    const off = st / sw
+    if (Math.abs(off) > maxShift) continue
+    offset[i] = off
+    width[i] = area * step
+  }
+  // The offset varies slowly along a stroke: fill dropouts and replace jumps
+  // (a neighbour briefly merging in) with the local median.
+  const near = new Float64Array(9)
+  for (let i = 0; i < m; i++) {
+    let count = 0
+    for (let j = i - 4; j <= i + 4; j++) {
+      const k = closed ? ((j % m) + m) % m : j
+      if (k < 0 || k >= m) continue
+      const v = offset[k]
+      if (v !== v) continue
+      let q = count++
+      while (q > 0 && near[q - 1] > v) near[q] = near[--q]
+      near[q] = v
+    }
+    if (count === 0) continue
+    const mid = near[count >> 1]
+    const off = Math.abs(offset[i] - mid) <= 0.4 ? offset[i] : mid
+    out[2 * i] = pts[2 * i] + off * normal[2 * i]
+    out[2 * i + 1] = pts[2 * i + 1] + off * normal[2 * i + 1]
+  }
+  if (closed) {
+    out[2 * m] = out[0]
+    out[2 * m + 1] = out[1]
+    width[m] = width[0]
+  }
+  return { pts: out, width }
+}
+
 export interface SmoothOptions {
   /** Gaussian sigma in samples (~px for pixel chains). Default 1.5. */
   sigma?: number
@@ -246,7 +375,22 @@ export function findCorners(
       if (j < 0 || j >= m) continue
       if (cosA[j] < c || (cosA[j] === c && d < 0)) isMax = false
     }
-    if (isMax) corners.push(i)
+    if (!isMax) continue
+    // A corner turns all at once; a tight curve keeps turning. Skip points
+    // whose turn grows in proportion when measured twice as wide.
+    const wide = 2 * span
+    if (closed ? m > 2 * wide : i >= wide && i + wide < m) {
+      const a = closed ? wrap(i - wide) : i - wide
+      const b = closed ? wrap(i + wide) : i + wide
+      const v1x = pts[2 * i] - pts[2 * a]
+      const v1y = pts[2 * i + 1] - pts[2 * a + 1]
+      const v2x = pts[2 * b] - pts[2 * i]
+      const v2y = pts[2 * b + 1] - pts[2 * i + 1]
+      const turn = Math.acos(Math.max(-1, Math.min(1, c)))
+      const wideTurn = Math.abs(Math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y))
+      if (turn < 1.4 && wideTurn > 1.5 * turn) continue
+    }
+    corners.push(i)
   }
   return corners
 }

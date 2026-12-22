@@ -1,5 +1,5 @@
-import { endTangent, fitChain } from './fit'
 import { refineCenterline, smoothChain, type InkMap } from './smooth'
+import { vectorizeStrokes, type StrokeEdge } from './strokes'
 import type { TourResult } from './tour'
 
 // 8-connected neighbor offsets in clockwise order starting at N
@@ -50,7 +50,7 @@ export interface SkeletonGraphOptions {
    *  (default 2.5; 0 = off). */
   junctionMergeLength?: number
   /** Max deviation (px) of the piecewise cubic Bézier fit per edge
-   *  (default 0.7; 0 = off, falls back to Douglas-Peucker). */
+   *  (default 0.45; 0 = off, falls back to Douglas-Peucker). */
   fitTolerance?: number
   /** Edge ends at a node whose directions are within this many degrees of
    *  straight-through share one tangent (default 35; 0 = off). */
@@ -250,7 +250,7 @@ export function buildSkeletonGraph(
   const ink = options.ink
   const simplifyEpsilon = options.simplifyEpsilon ?? (smoothSigma > 0 || ink ? 0.1 : 0.4)
   const dropBorderArtifacts = options.dropBorderArtifacts ?? true
-  const fitTolerance = Math.max(0, options.fitTolerance ?? 0.7)
+  const fitTolerance = Math.max(0, options.fitTolerance ?? 0.45)
   const throughAngle = options.throughAngle ?? 35
 
   // 1. Build 8-connected neighbor bitmask & degree per skeleton pixel.
@@ -778,14 +778,7 @@ export function buildSkeletonGraph(
     return id
   }
 
-  interface Polished {
-    u: number
-    v: number
-    pts: Float32Array
-    compId: number
-    pureLoop: boolean
-  }
-  const polishedEdges: Polished[] = []
+  const polishedEdges: StrokeEdge[] = []
   for (let compId = 0; compId < keptComponents.length; compId++) {
     const comp = keptComponents[compId]
     for (const eid of comp.edgeIds) {
@@ -832,136 +825,51 @@ export function buildSkeletonGraph(
       // Pure loops (anchor touches only this edge) may move their anchor;
       // all other edges keep both node endpoints exact so they still meet.
       const pureLoop = u === v && !c0 && degOf(p0) === 2
-      let polished: Float32Array = rawPts
-      if (ink) {
-        polished = refineCenterline(polished, ink, { closed: pureLoop })
-      }
-      if (smoothSigma > 0) {
-        polished = smoothChain(polished, { sigma: smoothSigma, cornerAngle, closed: pureLoop })
-      }
-      polishedEdges.push({ u, v, pts: polished, compId, pureLoop })
+      polishedEdges.push({ u, v, pts: rawPts, compId, pureLoop })
     }
-  }
-
-  // Strokes that pass straight through a junction share one tangent there, so
-  // the fitted curves on both sides join smoothly (G1) instead of kinking.
-  const startTan: ([number, number] | null)[] = new Array(polishedEdges.length).fill(null)
-  const endTan: ([number, number] | null)[] = new Array(polishedEdges.length).fill(null)
-  if (fitTolerance > 0 && throughAngle > 0) {
-    assignThroughTangents(polishedEdges, nodeXList.length, throughAngle, startTan, endTan)
   }
 
   const edges: SkeletonGraphEdge[] = []
-  for (let k = 0; k < polishedEdges.length; k++) {
-    const { u, v, compId, pureLoop } = polishedEdges[k]
-    let polished = polishedEdges[k].pts
-    if (fitTolerance > 0) {
-      polished = fitChain(polished, {
-        tolerance: fitTolerance,
-        cornerAngle,
-        closed: pureLoop,
-        startTangent: startTan[k],
-        endTangent: endTan[k],
-      })
-    }
-    if (pureLoop) {
-      nodeXList[u] = polished[0]
-      nodeYList[u] = polished[1]
-    }
-
-    const pts =
-      fitTolerance > 0
-        ? polished
-        : u === v
-          ? simplifyLoopFixedAnchor(polished, simplifyEpsilon)
-          : simplifyOpenFixedEnds(polished, simplifyEpsilon)
-    const ptCount = pts.length >> 1
-    if (ptCount < 2) continue
-
+  const addEdge = (u: number, v: number, pts: Float32Array, componentId: number): void => {
     const length = pointsArcLength(pts)
-    if (length < 1e-6) continue
-
-    edges.push({
-      id: edges.length,
-      u,
-      v,
-      points: pts,
-      n: ptCount,
-      length,
-      componentId: compId,
+    // A zero-length edge between two nodes still carries connectivity.
+    if (pts.length < 4 || (length < 1e-6 && u === v)) return
+    edges.push({ id: edges.length, u, v, points: pts, n: pts.length >> 1, length, componentId })
+  }
+  let nodesX = nodeXList
+  let nodesY = nodeYList
+  if (fitTolerance > 0) {
+    const fitted = vectorizeStrokes(nodeXList, nodeYList, polishedEdges, {
+      ink,
+      sigma: smoothSigma,
+      cornerAngle,
+      throughAngle,
+      tolerance: fitTolerance,
     })
+    nodesX = fitted.nodesX
+    nodesY = fitted.nodesY
+    for (const e of fitted.edges) addEdge(e.u, e.v, e.pts, e.compId)
+  } else {
+    for (const { u, v, pts, compId, pureLoop } of polishedEdges) {
+      let p = ink ? refineCenterline(pts, ink, { closed: pureLoop }) : pts
+      if (smoothSigma > 0) p = smoothChain(p, { sigma: smoothSigma, cornerAngle, closed: pureLoop })
+      if (pureLoop) {
+        nodesX[u] = p[0]
+        nodesY[u] = p[1]
+      }
+      addEdge(u, v, u === v ? simplifyLoopFixedAnchor(p, simplifyEpsilon) : simplifyOpenFixedEnds(p, simplifyEpsilon), compId)
+    }
   }
 
   return {
-    nodesX: new Float32Array(nodeXList),
-    nodesY: new Float32Array(nodeYList),
-    nodeCount: nodeXList.length,
+    nodesX: new Float32Array(nodesX),
+    nodesY: new Float32Array(nodesY),
+    nodeCount: nodesX.length,
     edges,
     componentCount: keptComponents.length,
     rawEdgeCount,
     droppedComponents,
     droppedBorderComponents,
-  }
-}
-
-/**
- * Greedily pair edge ends at each node that continue each other (directions
- * within `angleDeg` of opposite), most-straight pairs first, and give each
- * pair a shared tangent: the bisector of the two directions.
- */
-function assignThroughTangents(
-  edges: { u: number; v: number; pts: Float32Array; pureLoop: boolean }[],
-  nodeCount: number,
-  angleDeg: number,
-  startTan: ([number, number] | null)[],
-  endTan: ([number, number] | null)[],
-): void {
-  interface End {
-    e: number
-    atStart: boolean
-    dx: number
-    dy: number
-  }
-  const ends: End[][] = Array.from({ length: nodeCount }, () => [])
-  for (let k = 0; k < edges.length; k++) {
-    const e = edges[k]
-    if (e.pureLoop || e.pts.length < 4) continue
-    const n = e.pts.length >> 1
-    const a = endTangent(e.pts, 0, 1, 0, n - 1, 4)
-    const b = endTangent(e.pts, n - 1, -1, 0, n - 1, 4)
-    if (a[0] !== 0 || a[1] !== 0) ends[e.u].push({ e: k, atStart: true, dx: a[0], dy: a[1] })
-    if (b[0] !== 0 || b[1] !== 0) ends[e.v].push({ e: k, atStart: false, dx: b[0], dy: b[1] })
-  }
-  const maxCos = -Math.cos((angleDeg * Math.PI) / 180)
-  for (const list of ends) {
-    if (list.length < 2) continue
-    const pairs: [number, number, number][] = []
-    for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) {
-        const c = list[i].dx * list[j].dx + list[i].dy * list[j].dy
-        if (c <= maxCos) pairs.push([c, i, j])
-      }
-    }
-    pairs.sort((p, q) => p[0] - q[0])
-    const used = new Uint8Array(list.length)
-    for (const [, i, j] of pairs) {
-      if (used[i] || used[j]) continue
-      used[i] = used[j] = 1
-      const a = list[i]
-      const b = list[j]
-      let tx = a.dx - b.dx
-      let ty = a.dy - b.dy
-      const l = Math.hypot(tx, ty)
-      if (l < 1e-9) continue
-      tx /= l
-      ty /= l
-      const ta: [number, number] = [tx, ty]
-      const tb: [number, number] = [-tx, -ty]
-      if (a.atStart) startTan[a.e] = ta
-      else endTan[a.e] = ta
-      if (b.atStart) startTan[b.e] = tb
-      else endTan[b.e] = tb
-    }
   }
 }
 
@@ -973,6 +881,97 @@ interface ComponentBridge {
   edgeB: number
   vertB: number
   dist: number
+  /** Curved bridge from A to B; straight when absent. */
+  curve?: Float32Array
+}
+
+/** Longest gap (px) bridged as the continuation of a broken line. */
+const MAX_ALIGNED_GAP = 16
+
+/**
+ * Bridges between free stroke ends that continue each other across a gap
+ * (dashes, broken arcs), best aligned and shortest first. These read as part of
+ * the line, where the nearest-point bridge would hop sideways to a neighbour.
+ */
+function findAlignedBridges(graph: SkeletonGraph): ComponentBridge[] {
+  const degree = new Uint32Array(graph.nodeCount)
+  for (const e of graph.edges) {
+    degree[e.u]++
+    degree[e.v]++
+  }
+  interface FreeEnd {
+    edge: number
+    vert: number
+    comp: number
+    x: number
+    y: number
+    dx: number
+    dy: number
+  }
+  const ends: FreeEnd[] = []
+  graph.edges.forEach((e, edge) => {
+    for (const atStart of [true, false]) {
+      if (e.u === e.v || degree[atStart ? e.u : e.v] !== 1) continue
+      const vert = atStart ? 0 : e.n - 1
+      const step = atStart ? 1 : -1
+      const x = e.points[2 * vert]
+      const y = e.points[2 * vert + 1]
+      let k = vert
+      let l = 0
+      while (l < 8 && k + step >= 0 && k + step < e.n) {
+        k += step
+        l = Math.hypot(e.points[2 * k] - x, e.points[2 * k + 1] - y)
+      }
+      if (l < 3) continue
+      ends.push({ edge, vert, comp: e.componentId, x, y, dx: (x - e.points[2 * k]) / l, dy: (y - e.points[2 * k + 1]) / l })
+    }
+  })
+  ends.sort((a, b) => a.x - b.x)
+  const found: { a: FreeEnd; b: FreeEnd; gap: number; cost: number }[] = []
+  for (let i = 0; i < ends.length; i++) {
+    const a = ends[i]
+    for (let j = i + 1; j < ends.length && ends[j].x - a.x <= MAX_ALIGNED_GAP; j++) {
+      const b = ends[j]
+      if (a.comp === b.comp) continue
+      const gx = b.x - a.x
+      const gy = b.y - a.y
+      const gap = Math.hypot(gx, gy)
+      if (gap > MAX_ALIGNED_GAP || gap < 1e-6) continue
+      const align = Math.min(a.dx * gx + a.dy * gy, -(b.dx * gx + b.dy * gy)) / gap
+      if (align > 0.92) found.push({ a, b, gap, cost: gap * (1 + 10 * (1 - align)) })
+    }
+  }
+  found.sort((p, q) => p.cost - q.cost)
+  const parent = Int32Array.from({ length: graph.componentCount }, (_, i) => i)
+  const find = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]]
+    return i
+  }
+  const used = new Set<FreeEnd>()
+  const bridges: ComponentBridge[] = []
+  for (const { a, b, gap } of found) {
+    const ra = find(a.comp)
+    const rb = find(b.comp)
+    if (ra === rb || used.has(a) || used.has(b)) continue
+    parent[ra] = rb
+    used.add(a)
+    used.add(b)
+    const n = Math.max(2, Math.ceil(gap / 1.5))
+    const curve = new Float32Array(2 * n + 2)
+    const h = gap / 3
+    for (let i = 0; i <= n; i++) {
+      const t = i / n
+      const m = 1 - t
+      const c0 = m * m * m
+      const c1 = 3 * m * m * t
+      const c2 = 3 * m * t * t
+      const c3 = t * t * t
+      curve[2 * i] = c0 * a.x + c1 * (a.x + a.dx * h) + c2 * (b.x + b.dx * h) + c3 * b.x
+      curve[2 * i + 1] = c0 * a.y + c1 * (a.y + a.dy * h) + c2 * (b.y + b.dy * h) + c3 * b.y
+    }
+    bridges.push({ edgeA: a.edge, vertA: a.vert, edgeB: b.edge, vertB: b.vert, dist: pointsArcLength(curve), curve })
+  }
+  return bridges
 }
 
 function findComponentMstBridges(graph: SkeletonGraph): ComponentBridge[] {
@@ -1085,8 +1084,12 @@ function findComponentMstBridges(graph: SkeletonGraph): ComponentBridge[] {
   const bestD2 = new Float64Array(k)
   const bestU = new Int32Array(k)
   const bestV = new Int32Array(k)
-  const bridges: ComponentBridge[] = []
+  const bridges = findAlignedBridges(graph)
   let remaining = k
+  for (const b of bridges) {
+    union(graph.edges[b.edgeA].componentId, graph.edges[b.edgeB].componentId)
+    remaining--
+  }
 
   // Reusable scratch buffers for cell vertex comparisons
   const cellRoots: number[] = []
@@ -1307,7 +1310,8 @@ function makeWalkEdge(
 
 /**
  * Produce ONE closed walk over a skeleton graph:
- * 1. Connects multiple components via exact Euclidean MST bridges (traversed out & back).
+ * 1. Connects multiple components (bridges traversed out & back): first across
+ *    gaps where one stroke continues another, then by exact Euclidean MST.
  * 2. Augments each component to an Eulerian multigraph (all even degrees) by
  *    duplicating shortest ink edges along odd-vertex pairings (greedy adjacent
  *    pairing + MST bottom-up parity pass), ensuring every edge is covered with
@@ -1356,11 +1360,11 @@ export function buildGraphTour(graph: SkeletonGraph): TourResult {
     return newNode
   }
 
-  const resolvedBridges: Array<{ nodeA: number; nodeB: number; dist: number }> = []
+  const resolvedBridges: Array<{ nodeA: number; nodeB: number; dist: number; curve?: Float32Array }> = []
   for (const b of bridges) {
     const nodeA = registerBridgeAttachment(b.edgeA, b.vertA)
     const nodeB = registerBridgeAttachment(b.edgeB, b.vertB)
-    resolvedBridges.push({ nodeA, nodeB, dist: b.dist })
+    resolvedBridges.push({ nodeA, nodeB, dist: b.dist, curve: b.curve })
   }
 
   const walkEdges: WalkEdge[] = []
@@ -1509,7 +1513,7 @@ export function buildGraphTour(graph: SkeletonGraph): TourResult {
 
   // 4. Add doubled MST bridges (out and back -> +2 degree at each endpoint, preserves even parity)
   for (const b of resolvedBridges) {
-    const pts = new Float32Array([
+    const pts = b.curve ?? new Float32Array([
       nodesX[b.nodeA],
       nodesY[b.nodeA],
       nodesX[b.nodeB],
