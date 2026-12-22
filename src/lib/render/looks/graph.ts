@@ -25,7 +25,7 @@ export const graph: Look = {
     ctx.lineWidth = 2.4 * k
     wire(ctx, { x: 0, y: center.y }, { x: w, y: center.y })
     const reach = 500 * k
-    wire(ctx, { x: center.x, y: Math.max(0, center.y - reach) }, { x: center.x, y: Math.min(h - 170 * k, center.y + reach) })
+    wire(ctx, { x: center.x, y: Math.max(0, center.y - reach) }, { x: center.x, y: Math.min(h - 215 * k, center.y + reach) })
   },
 
   page(ctx, w, h) {

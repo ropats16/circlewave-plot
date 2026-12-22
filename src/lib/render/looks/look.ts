@@ -1,5 +1,5 @@
 import type { ChainGeometry } from '../epicycles'
-import type { Point2D } from '../layout'
+import type { Point2D, Rect } from '../layout'
 import type { Canvas2DContext } from '../surface'
 
 /** Where a backdrop is painted: the whole canvas, with the drawing's center. */
@@ -9,6 +9,8 @@ export interface Stage {
   /** min(width, height); looks are designed at 1080. */
   unit: number
   center: Point2D
+  /** Where the drawing goes. */
+  drawRect: Rect
 }
 
 /** The moving parts of one frame, in canvas pixels. */
@@ -36,8 +38,12 @@ export interface Look {
   /** Count bottom left and watermark bottom right, or both stacked bottom right. */
   textAt: 'row' | 'corner'
   backdrop(ctx: Canvas2DContext, stage: Stage): void
-  /** The app page behind the video, `focus` being the video's center. */
-  page(ctx: Canvas2DContext, width: number, height: number, focus: Point2D): void
+  /** Things that move slowly behind the drawing: a function of `time` (seconds)
+   *  alone, so preview and saved video match. */
+  drift?(ctx: Canvas2DContext, stage: Stage, time: number): void
+  /** The app page behind the video, `focus` being the video's center
+   *  and `free` the width right of the title. */
+  page(ctx: Canvas2DContext, width: number, height: number, focus: Point2D, free?: number): void
   machine(ctx: Canvas2DContext, m: Machine, alpha: number): void
 }
 

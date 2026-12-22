@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { LOOKS } from '../lib/render'
 import type { AspectPreset, LookId } from '../lib/types'
+import { Petals } from './Petals'
 
 const MAX_DPR = 1.5
 const RESIZE_DELAY_MS = 120
@@ -24,7 +25,11 @@ export function PageBackground({ look, aspect }: { look: LookId; aspect: AspectP
       const focus = video
         ? { x: video.x + video.width / 2, y: video.y + window.scrollY + video.height / 2 }
         : { x: w / 2, y: h / 2 }
-      LOOKS[look].page(ctx, w, h, focus)
+      const h1 = document.querySelector('h1')
+      const words = document.createRange()
+      if (h1) words.selectNodeContents(h1)
+      const title = h1 ? words.getBoundingClientRect() : null
+      LOOKS[look].page(ctx, w, h, focus, title && title.x > w / 2 ? w - title.right : undefined)
     }
     paint()
     let timer = 0
@@ -39,5 +44,10 @@ export function PageBackground({ look, aspect }: { look: LookId; aspect: AspectP
     }
   }, [look, aspect])
 
-  return <canvas ref={ref} className="page-background" aria-hidden="true" />
+  return (
+    <>
+      <canvas ref={ref} className="page-background" aria-hidden="true" />
+      {look === 'sakura' && <Petals />}
+    </>
+  )
 }

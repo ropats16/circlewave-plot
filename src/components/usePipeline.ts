@@ -333,10 +333,11 @@ export function usePipeline(activeImage: Picture | null, settings: AppSettings):
       timeline,
       look: settings.look,
       showGhost: settings.showGhost,
+      showEquation: settings.showEquation,
       maxArms: MAX_ARMS,
       prepared: validPrepared,
     }
-  }, [validTraced, validPrepared, timeline, settings.look, settings.showGhost])
+  }, [validTraced, validPrepared, timeline, settings.look, settings.showGhost, settings.showEquation])
 
   const drawCanvasFrame = useCallback((time: number): string | null => {
     const canvas = canvasRef.current

@@ -26,8 +26,9 @@ export function Pictures({ activeId, own, onAdd, onSelectSample, onSelect }: Pic
 
   return (
     <div ref={row} className="pictures" role="group" aria-label="Pictures">
-      <button type="button" className="tile" aria-label="Add picture" title="Add picture" onClick={onAdd}>
+      <button type="button" className="tile add" onClick={onAdd}>
         <span aria-hidden="true">+</span>
+        Add photo
       </button>
       {own && (
         <button type="button" className="tile own" aria-pressed={own.id === activeId} aria-label={own.name} title={own.name} onClick={() => onSelect(own)}>

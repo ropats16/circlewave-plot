@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { circlePath, fixturePath } from '../fixtures'
 import type { Epicycle, LookId, PointPath, Scene, Spectrum } from '../types'
 import { WATERMARK_TEXT } from '../types'
+import { textStrip } from './layout'
 import {
   chooseOutSamples,
   computeLayout,
@@ -303,6 +304,8 @@ describe('chooseOutSamples & sampleClosedPath', () => {
 interface RecordedCtx {
   ctx: CanvasRenderingContext2D
   texts: string[]
+  /** Baseline of each text. */
+  textYs: number[]
   lineToCount: number
   clearRectCount: number
   arcCount: number
@@ -311,6 +314,7 @@ interface RecordedCtx {
 
 function createMockCtx(): RecordedCtx {
   const texts: string[] = []
+  const textYs: number[] = []
   let lineToCount = 0
   let clearRectCount = 0
   let arcCount = 0
@@ -360,14 +364,16 @@ function createMockCtx(): RecordedCtx {
     createLinearGradient: () => grad,
     createRadialGradient: () => grad,
     measureText: (text: string) => ({ width: text.length * 10 }),
-    fillText: (text: string) => {
+    fillText: (text: string, _x: number, y: number) => {
       texts.push(text)
+      textYs.push(y)
     },
   } as unknown as CanvasRenderingContext2D
 
   return {
     ctx,
     texts,
+    textYs,
     get lineToCount() {
       return lineToCount
     },
@@ -378,7 +384,7 @@ function createMockCtx(): RecordedCtx {
       return arcCount
     },
     resetCounts() {
-      texts.length = 0
+      texts.length = textYs.length = 0
       lineToCount = 0
       clearRectCount = 0
     },
@@ -403,14 +409,15 @@ describe('createRenderer stateful behavior', () => {
       spectrum: naiveAnalyze(fixturePath(256), 60),
       ghost: null,
       aspect: 0.75,
-      timeline: { harmonics: [1, 8, 50], roundSeconds: 5, endCardSeconds: 5 },
+      timeline: { harmonics: [1, 8, 50], roundSeconds: [5, 5, 5], endCardSeconds: 5 },
       look,
       showGhost: false,
+      showEquation: false,
       maxArms: 16,
     }
   }
 
-  const LOOK_IDS: LookId[] = ['glow', 'floral', 'graph', 'blueprint']
+  const LOOK_IDS: LookId[] = ['glow', 'sakura', 'graph', 'blueprint']
 
   it('shows the circle count and watermark on every frame of every look, and nothing else', () => {
     for (const look of LOOK_IDS) {
@@ -424,6 +431,33 @@ describe('createRenderer stateful behavior', () => {
       }
       renderer.dispose()
       expect(() => renderer.draw(main.ctx, 0, opts)).toThrow()
+    }
+  })
+
+  it('grows the equation with the circles, inside the strip kept free for text', () => {
+    for (const look of LOOK_IDS) {
+      const renderer = createRenderer({ ...makeScene(look), showEquation: true })
+      for (const [width, height] of [[1080, 1920], [1080, 1080], [1920, 1080]]) {
+        const main = createMockCtx()
+        const at = (time: number) => {
+          main.resetCounts()
+          renderer.draw(main.ctx, time, { width, height, purpose: 'export', watermarkText: null })
+          return main.texts.filter((t) => /^[xy]\(t\)/.test(t))
+        }
+        const terms = (line: string) => line.split('cos').length - 1
+        expect(at(2.5).map(terms)).toEqual([1, 1])
+        const later = at(12)
+        expect(later).toHaveLength(2)
+        for (const line of later) {
+          expect(terms(line)).toBeGreaterThan(1)
+          expect(line.endsWith('\u2026')).toBe(true)
+        }
+        const top = Math.min(...main.textYs) - 23
+        expect(top).toBeGreaterThan(height - textStrip({ width, height, unit: 1080 }))
+        const { drawRect } = computeLayout(width, height, 0.75)
+        expect(top).toBeGreaterThan(drawRect.y + drawRect.height + 10)
+      }
+      renderer.dispose()
     }
   })
 

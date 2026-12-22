@@ -6,7 +6,7 @@ import { canDraw } from './components/messages'
 import { PageBackground } from './components/PageBackground'
 import { Pictures, SavedPictures } from './components/Pictures'
 import { Playback } from './components/Playback'
-import { loadSample, SAMPLES, type Sample } from './components/samples'
+import { isSample, loadSample, SAMPLES, type Sample } from './components/samples'
 import { SaveVideo } from './components/SaveVideo'
 import { Stage } from './components/Stage'
 import { usePipeline } from './components/usePipeline'
@@ -23,13 +23,13 @@ const SHAPES: { value: AspectPreset; label: string }[] = [
 
 const LOOK_CHOICES: { value: LookId; label: string }[] = [
   { value: 'glow', label: 'Glow' },
-  { value: 'floral', label: 'Floral' },
+  { value: 'sakura', label: 'Sakura' },
   { value: 'graph', label: 'Graph' },
   { value: 'blueprint', label: 'Blueprint' },
 ]
 
 /** Browser chrome color per look. */
-const CHROME: Record<LookId, string> = { glow: '#000000', floral: '#f8f8f5', graph: '#f3f6f4', blueprint: '#174a8e' }
+const CHROME: Record<LookId, string> = { glow: '#000000', sakura: '#faf5f6', graph: '#f3f6f4', blueprint: '#174a8e' }
 
 const SEEK_SECONDS = 2
 
@@ -112,7 +112,7 @@ export default function App() {
     if (settings) void saveSettings(settings)
   }, [settings])
 
-  const { look, aspect, sound, showGhost, trace } = settings ?? DEFAULT_APP_SETTINGS
+  const { look, aspect, sound, showGhost, showEquation, trace } = settings ?? DEFAULT_APP_SETTINGS
   useEffect(() => {
     document.documentElement.dataset.look = look
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', CHROME[look])
@@ -216,6 +216,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [togglePlay, seek, clock, optionsOpen])
 
+  // The preview moves to the top, above the sheet.
+  useEffect(() => {
+    if (optionsOpen) window.scrollTo(0, 0)
+  }, [optionsOpen])
+
   if (!settings) return null
 
   const own = images.find((i) => i.id === picture?.id) ?? images[0] ?? null
@@ -227,14 +232,15 @@ export default function App() {
       {error}
     </p>
   )
+  const yours = images.length > 0 && (
+    <Disclosure label={`See yours (${images.length})`} kind={panelKind}>
+      <SavedPictures images={images} activeId={picture?.id ?? null} onSelect={(i) => void open(i)} onDelete={(i) => void remove(i)} />
+    </Disclosure>
+  )
   const privacy = (
     <div className="privacy">
       <span>Your pictures stay on this device.</span>
-      {images.length > 0 && (
-        <Disclosure label={`See yours (${images.length})`} kind={panelKind}>
-          <SavedPictures images={images} activeId={picture?.id ?? null} onSelect={(i) => void open(i)} onDelete={(i) => void remove(i)} />
-        </Disclosure>
-      )}
+      {wide && yours}
     </div>
   )
   const shape = <Choice label="Video shape" options={SHAPES} value={aspect} onChange={(v) => update({ aspect: v })} />
@@ -245,6 +251,9 @@ export default function App() {
       <button type="button" onClick={() => update({ sound: !sound })}>
         {sound ? 'Sound on' : 'Sound off'}
       </button>
+      <button type="button" onClick={() => update({ showEquation: !showEquation })}>
+        {showEquation ? 'Equation on' : 'Equation off'}
+      </button>
       <button type="button" onClick={() => update({ showGhost: !showGhost })}>
         {showGhost ? 'Hide original' : 'Show original'}
       </button>
@@ -252,9 +261,11 @@ export default function App() {
   )
   const foot = (
     <div className="foot">
-      <Disclosure label="Drawing looks wrong?" kind={panelKind}>
-        <FixPanel picture={picture} fix={trace} warnings={pipeline.warnings} onChange={(t) => update({ trace: t })} />
-      </Disclosure>
+      {picture && !isSample(picture.id) && (
+        <Disclosure label="Drawing looks wrong?" kind={panelKind}>
+          <FixPanel picture={picture} fix={trace} warnings={pipeline.warnings} onChange={(t) => update({ trace: t })} />
+        </Disclosure>
+      )}
       <span>
         Idea:{' '}
         <a href={CREATOR_URL} target="_blank" rel="noopener noreferrer">
@@ -268,7 +279,7 @@ export default function App() {
     <>
       <PageBackground look={look} aspect={aspect} />
       <input ref={fileInput} type="file" accept={ACCEPTED_INPUT_ATTR} onChange={onFile} hidden aria-label="Picture file" />
-      <main className="app">
+      <main className={!wide && optionsOpen ? 'app options-open' : 'app'}>
         {!wide && (
           <header>
             <h1>CircleWave</h1>
@@ -310,14 +321,17 @@ export default function App() {
         ) : (
           <section className="controls" aria-label="Controls">
             {pictures}
+            {privacy}
             {problem}
             {save}
             <div id="options" hidden={!optionsOpen} role="group" aria-label="Options" className="sheet">
-              {shape}
-              {looks}
-              {toggles}
-              {privacy}
-              {foot}
+              <div>
+                {shape}
+                {looks}
+                {toggles}
+                {yours && <div className="foot">{yours}</div>}
+                {foot}
+              </div>
               <button type="button" className="primary" onClick={() => { setOptionsOpen(false); optionsButton.current?.focus() }}>
                 Done
               </button>

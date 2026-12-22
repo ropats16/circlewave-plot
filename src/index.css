@@ -24,21 +24,21 @@
   color-scheme: dark;
 }
 
-[data-look="floral"] {
-  --page: #f8f8f5;
+[data-look="sakura"] {
+  --page: #faf5f6;
   --ink: #17284a;
   --muted: #4c6170;
   --accent: #d8304e;
   --on-accent: #fff;
   --rule: #17284a2b;
-  --card: #ffffffb8;
+  --card: #fff;
   --panel: #fff;
   --font: Outfit, system-ui, sans-serif;
   --tile-radius: 50%;
   --button-radius: 31px;
   --button-shadow: none;
   --stage-radius: 14px;
-  --stage-shadow: 0 0 0 1px #fff, 0 30px 50px -18px #47696466, 0 6px 14px #4769641f;
+  --stage-shadow: 0 0 0 1px #fff, 0 30px 50px -18px #6d505859, 0 6px 14px #6d50581f;
   --sample-filter: none;
   --sample-blend: multiply;
   color-scheme: light;
@@ -114,6 +114,52 @@
     height: 100%;
   }
 
+  .petals {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    pointer-events: none;
+
+    i {
+      position: absolute;
+      top: -20px;
+      animation: petal-fall linear infinite;
+    }
+
+    svg {
+      display: block;
+      animation: petal-turn ease-in-out infinite alternate;
+    }
+
+    path {
+      fill: #f5b9ca;
+      stroke: #e2809e59;
+      stroke-width: 0.3;
+      opacity: 0.6;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      display: none;
+    }
+  }
+
+  @keyframes petal-fall {
+    to {
+      transform: translate(-22vw, calc(100vh + 40px)) rotate(400deg);
+    }
+  }
+
+  @keyframes petal-turn {
+    from {
+      transform: translateX(-14px) scaleY(1);
+    }
+
+    to {
+      transform: translateX(14px) scaleY(0.45);
+    }
+  }
+
   h1 {
     font-size: var(--title);
     font-weight: 600;
@@ -144,7 +190,7 @@
   .app {
     --gutter: clamp(16px, 8.6vw, 36px);
     --room-w: calc(100vw - 2 * var(--gutter));
-    --room-h: max(260px, 100dvh - 292px);
+    --room-h: max(260px, 100dvh - 320px);
     display: flex;
     flex-direction: column;
     min-height: 100dvh;
@@ -221,18 +267,32 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 62dvh;
-    overflow-y: auto;
-    padding: 14px max(var(--gutter), (100vw - 480px) / 2) 18px;
+    max-height: var(--sheet);
+    padding: 10px max(var(--gutter), (100vw - 480px) / 2) 18px;
     background: var(--panel);
     border-top: 1px solid var(--rule);
 
-    > * {
+    > :first-child {
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    > .primary {
       flex-shrink: 0;
     }
 
     .choice {
       justify-content: space-between;
+    }
+  }
+
+  /* The preview shrinks into the room above the sheet. */
+  .options-open {
+    --sheet: min(360px, 58dvh);
+    --room-h: max(140px, 100dvh - var(--sheet) - 140px);
+
+    .video {
+      justify-content: flex-start;
     }
   }
 
@@ -413,6 +473,28 @@
       border: 2.5px solid var(--ink);
     }
 
+    /* A little wider than the pictures on a phone, to fit its words. */
+    &.add {
+      flex: 0 0 auto;
+      align-content: center;
+      gap: 3px;
+      aspect-ratio: auto;
+      padding-inline: 12px;
+      font-size: 12.5px;
+      white-space: nowrap;
+
+      span {
+        font-size: 24px;
+        line-height: 0.8;
+      }
+
+      @media (min-width: 900px) {
+        aspect-ratio: 1;
+        padding: 0;
+        font-size: min(13px, 1em, calc(var(--tile) * 0.175));
+      }
+    }
+
     &.sample img {
       position: absolute;
       inset: 15%;
@@ -503,8 +585,14 @@
 
   .toggles {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
+    column-gap: 12px;
     color: var(--muted);
+
+    @media (max-width: 359px) {
+      font-size: 0.82em;
+    }
 
     button {
       min-height: 44px;

@@ -54,9 +54,9 @@ export function textMargin(canvas: { width: number; height: number; unit: number
   return canvas.unit * (canvas.height > canvas.width * 1.2 ? 0.1 : 0.07)
 }
 
-/** Height of the strip along the bottom that holds the text, px. */
+/** Height of the strip along the bottom that holds the text, equation included, px. */
 export function textStrip(canvas: { width: number; height: number; unit: number }): number {
-  return textMargin(canvas) + canvas.unit * 0.085
+  return textMargin(canvas) + canvas.unit * 0.126
 }
 
 interface Area {
@@ -69,7 +69,7 @@ interface Area {
 /** Room for the drawing, in units of min(w, h): with the circles in a band above
  *  it, or in a band on its left. */
 function drawingAreas(w: number, h: number, strip: number): Area[] {
-  const bottom = h - strip - (h > 1.2 * w ? 0.06 : 0.012)
+  const bottom = h - strip - (h > 1.2 * w ? 0.019 : 0)
   return [
     { left: 0.12, right: w - 0.093, top: h > 1.2 * w ? 0.555 : 0.34, bottom },
     { left: w > 1.2 * h ? 0.42 : 0.36, right: w - 0.08, top: 0.08, bottom },
