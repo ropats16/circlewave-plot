@@ -142,7 +142,7 @@ function drawChain(
   for (let i = 0; i < chain.circles.length; i++) {
     const c = chain.circles[i]
     if (c.r < 0.75) continue
-    ctx.globalAlpha = c.r > unit * 0.03 ? 0.22 : 0.14
+    ctx.globalAlpha = c.r > unit * 0.03 ? 0.6 : 0.42
     ctx.beginPath()
     ctx.arc(c.cx, c.cy, c.r, 0, Math.PI * 2)
     ctx.stroke()
