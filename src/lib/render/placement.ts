@@ -311,18 +311,40 @@ function solve(l: RenderLayout, ink: PointPath, ex: Extent, ey: Extent): Choice 
   return best
 }
 
-const SHAPES = [9 / 16, 1, 16 / 9]
+/** The supported canvas shapes (width / height). */
+export const CANVAS_SHAPES = [9 / 16, 1, 16 / 9]
 
-/**
- * Place both chains for a canvas. `ink` is the finished drawing (normalized),
- * `ex` / `ey` the chains' extents from `chainExtent`.
- */
-export function placeChains(layout: RenderLayout, aspect: number, ink: PointPath, ex: Extent, ey: Extent): ChainPlacement {
-  // Canonical shape: preview canvases are rounded to whole pixels, and that must
-  // not tip a decision the other way in the export.
-  const raw = layout.width / layout.height
-  const shape = SHAPES.find((s) => Math.abs(raw / s - 1) < 0.01) ?? raw
-  const l = computeLayout(shape >= 1 ? shape * 1e3 : 1e3, shape >= 1 ? 1e3 : 1e3 / shape, aspect, layout.dcX, layout.dcY)
+/** What placement depends on besides the canvas. */
+export interface PlacementInput {
+  /** Content box width / height. */
+  aspect: number
+  dcX: number
+  dcY: number
+  /** The finished drawing, normalized. */
+  ink: PointPath
+  /** Extents of both chains, from `chainExtent`. */
+  x: Extent
+  y: Extent
+}
+
+/** Solution for one canvas shape, in units of min(width, height). */
+export interface SolvedPlacement {
+  shape: number
+  drawing: number
+  choice: Choice | null
+}
+
+/** Canonical shape: preview canvases are rounded to whole pixels, and that must
+ *  not tip a decision the other way in the export. */
+export function canvasShape(width: number, height: number): number {
+  const raw = width / height
+  return CANVAS_SHAPES.find((s) => Math.abs(raw / s - 1) < 0.01) ?? raw
+}
+
+/** Search for the best placement on a canvas of this shape (tens of ms). */
+export function solvePlacement(shape: number, input: PlacementInput): SolvedPlacement {
+  const { aspect, dcX, dcY, ink, x: ex, y: ey } = input
+  const l = computeLayout(shape >= 1 ? shape * 1e3 : 1e3, shape >= 1 ? 1e3 : 1e3 / shape, aspect, dcX, dcY)
   const unit: RenderLayout = {
     ...l,
     width: l.width / 1e3,
@@ -342,7 +364,12 @@ export function placeChains(layout: RenderLayout, aspect: number, ink: PointPath
       drawing = SHRINK
     }
   }
+  return { shape, drawing, choice }
+}
 
+/** Map a solved placement to a canvas of its shape. Cheap. */
+export function applyPlacement(layout: RenderLayout, solved: SolvedPlacement, ex: Extent, ey: Extent): ChainPlacement {
+  const { choice, drawing } = solved
   const px = layout.unit
   if (!choice) {
     // Nothing free (degenerate canvas): the fixed bands above and left.
@@ -369,4 +396,13 @@ export function placeChains(layout: RenderLayout, aspect: number, ink: PointPath
     aligned: c.aligned,
   })
   return { drawing, x: place(x, 'x'), y: place(y, 'y') }
+}
+
+/**
+ * Place both chains for a canvas. `ink` is the finished drawing (normalized),
+ * `ex` / `ey` the chains' extents from `chainExtent`.
+ */
+export function placeChains(layout: RenderLayout, aspect: number, ink: PointPath, ex: Extent, ey: Extent): ChainPlacement {
+  const input = { aspect, dcX: layout.dcX, dcY: layout.dcY, ink, x: ex, y: ey }
+  return applyPlacement(layout, solvePlacement(canvasShape(layout.width, layout.height), input), ex, ey)
 }

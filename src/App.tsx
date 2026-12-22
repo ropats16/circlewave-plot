@@ -22,7 +22,7 @@ import {
   getScheduleLabel,
   validateUploadFile,
 } from './lib/storage/helpers'
-import { autoHarmonics } from './lib/timeline'
+import { frameAt } from './lib/timeline'
 import type { AppSettings, StoredImage } from './lib/types'
 
 function isDesktopViewport(): boolean {
@@ -71,7 +71,6 @@ export default function App() {
   }, [settings, settingsLoaded])
 
   const pipeline = usePipeline(activeImage, settings)
-  const autoKs = pipeline.autoK !== null ? autoHarmonics(pipeline.autoK) : null
 
   const handleIngestFile = useCallback(async (file: File) => {
     setUploadError(null)
@@ -203,11 +202,11 @@ export default function App() {
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault()
         const step = e.shiftKey ? 5 : 1
-        pipeline.seek(pipeline.currentTime - step)
+        pipeline.seek(pipeline.clock.get() - step)
       } else if (e.code === 'ArrowRight') {
         e.preventDefault()
         const step = e.shiftKey ? 5 : 1
-        pipeline.seek(pipeline.currentTime + step)
+        pipeline.seek(pipeline.clock.get() + step)
       } else if (e.key === 'r' || e.key === 'R') {
         if (!e.metaKey && !e.ctrlKey && !e.altKey) {
           e.preventDefault()
@@ -301,7 +300,7 @@ export default function App() {
               error={pipeline.error}
               warnings={pipeline.warnings}
               traceMeta={pipeline.traceMeta}
-              frameInfo={pipeline.frameInfo}
+              frameInfo={frameAt(pipeline.timeline, 0)}
               totalRounds={pipeline.timeline.harmonics.length}
               showGhost={settings.showGhost}
               onRegisterCanvas={pipeline.registerCanvas}
@@ -321,10 +320,9 @@ export default function App() {
             <PlaybackBar
               timeline={pipeline.timeline}
               duration={pipeline.duration}
-              currentTime={pipeline.currentTime}
-              frameInfo={pipeline.frameInfo}
+              clock={pipeline.clock}
               isPlaying={pipeline.isPlaying}
-              disabled={!activeImage}
+              disabled={!activeImage || pipeline.loading}
               onTogglePlay={pipeline.togglePlay}
               onRestart={pipeline.restart}
               onSeek={pipeline.seek}
@@ -362,14 +360,13 @@ export default function App() {
 
             <AccordionSection
               title="Harmonics Schedule"
-              subtitle={getScheduleLabel(settings.schedule, autoKs)}
+              subtitle={getScheduleLabel(settings.schedule, pipeline.autoKs)}
               badge={`${pipeline.duration}s`}
               accent="gold"
               defaultOpen={true}
             >
               <HarmonicsControls
                 schedule={settings.schedule}
-                autoK={pipeline.autoK}
                 roundSeconds={settings.roundSeconds}
                 onChangeSchedule={(schedule) => updateSettings({ schedule })}
                 onChangeRoundSeconds={(roundSeconds) => updateSettings({ roundSeconds })}

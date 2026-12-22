@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { analyze, harmonicsNeeded } from '../lib/fourier'
+import { analyzeTrace, prepareRounds } from '../lib/prepare'
 import { createRenderer } from '../lib/render'
-import { chimeTimes, frameAt, scheduleToHarmonics, totalDuration } from '../lib/timeline'
+import type { Analysis } from '../lib/prepare'
+import type { PreparedScene } from '../lib/render'
+import { chimeTimes, scheduleToHarmonics, totalDuration } from '../lib/timeline'
 import { trace } from '../lib/trace'
 import type {
   AppSettings,
-  FrameInfo,
   Renderer,
   Scene,
-  Spectrum,
   StoredImage,
   Timeline,
   TraceMode,
@@ -16,8 +16,9 @@ import type {
   TraceWarning,
 } from '../lib/types'
 import { DEFAULT_THEME, DEFAULT_TRACE_OPTIONS } from '../lib/types'
+import { createPlaybackClock, type PlaybackClock } from './playbackClock'
 
-export type PipelineStatus = 'idle' | 'tracing' | 'analyzing' | 'ready' | 'error'
+export type PipelineStatus = 'idle' | 'tracing' | 'analyzing' | 'preparing' | 'ready' | 'error'
 
 export interface TraceMeta {
   resolvedMode: Exclude<TraceMode, 'auto'>
@@ -27,17 +28,21 @@ export interface TraceMeta {
 
 export interface PipelineState {
   status: PipelineStatus
+  /** Work in progress before playback can start: show `progress` and `stage`. */
+  loading: boolean
+  /** 0..1 over the whole preparation. */
   progress: number
   stage: string
   error: string | null
   warnings: TraceWarning[]
   traceMeta: TraceMeta | null
   scene: Scene | null
-  autoK: number | null
+  /** Rounds the auto schedule uses for this image. */
+  autoKs: number[] | null
   timeline: Timeline
   duration: number
-  currentTime: number
-  frameInfo: FrameInfo
+  /** Playback position; read it with `usePlaybackTime`. */
+  clock: PlaybackClock
   isPlaying: boolean
   prefersReducedMotion: boolean
   play: () => void
@@ -51,6 +56,11 @@ export interface PipelineState {
 }
 
 const TRACE_DEBOUNCE_MS = 280
+const SCHEDULE_DEBOUNCE_MS = 150
+/** Share of the progress bar taken by tracing, then by analysis and rounds. */
+const TRACE_SHARE = 0.7
+const ROUNDS_SHARE = 0.95
+const MAX_ARMS = 64
 const END_CARD_SECONDS = 5
 
 function isTouchDevice(): boolean {
@@ -66,21 +76,30 @@ function getPrefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-/** Synthesize a clean crystalline harmonic chime via Web Audio API. */
-function playRoundChime(audioCtxRef: { current: AudioContext | null }, roundIndex: number): void {
-  if (typeof window === 'undefined') return
+type AudioRef = { current: AudioContext | null }
+
+/** Create or resume the AudioContext. Creating one blocks the main thread for
+ *  100ms to 700ms while the audio device opens, so do it before playback. */
+function openAudio(ref: AudioRef): AudioContext | null {
+  if (typeof window === 'undefined') return null
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-  if (!AudioCtx) return
+  if (!AudioCtx) return null
   try {
-    if (!audioCtxRef.current) {
-      audioCtxRef.current = new AudioCtx()
-    }
-    const ctx = audioCtxRef.current
-    if (ctx.state === 'suspended') {
-      void ctx.resume()
-    }
+    ref.current ??= new AudioCtx()
+    if (ref.current.state === 'suspended') void ref.current.resume()
+  } catch {
+    // Audio is best-effort.
+  }
+  return ref.current
+}
+
+/** Synthesize a clean crystalline harmonic chime via Web Audio API. */
+function playRoundChime(audioCtxRef: AudioRef, roundIndex: number): void {
+  const ctx = openAudio(audioCtxRef)
+  if (!ctx) return
+  try {
     const now = ctx.currentTime
     const semitones = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24]
     const semi = semitones[roundIndex % semitones.length]
@@ -117,14 +136,35 @@ function playRoundChime(audioCtxRef: { current: AudioContext | null }, roundInde
   }
 }
 
-interface TraceOutput {
+/**
+ * Draw the end card and the first frame to a scratch canvas and wait until they
+ * are rasterized, so their shaders, glyphs and layers exist before playback.
+ */
+async function warmUp(renderer: Renderer, width: number, height: number, duration: number): Promise<void> {
+  const scratch = document.createElement('canvas')
+  scratch.width = width
+  scratch.height = height
+  const ctx = scratch.getContext('2d')
+  if (!ctx) return
+  for (const time of [duration, 0]) {
+    renderer.draw(ctx, time, { width, height, purpose: 'preview', watermarkText: null })
+    if (typeof createImageBitmap === 'function') (await createImageBitmap(scratch)).close()
+  }
+  scratch.width = scratch.height = 0
+}
+
+interface TraceOutput extends Analysis {
   imageId: string
   /** Trace settings this output was produced with (stale-check for export). */
   traceKey: string
-  spectrum: Spectrum
-  autoK: number
-  ghost: ImageBitmap | null
   aspect: number
+}
+
+interface PreparedOutput {
+  source: TraceOutput
+  /** The timeline's harmonics it was built for (same array). */
+  harmonics: number[]
+  scene: PreparedScene
 }
 
 export function usePipeline(activeImage: StoredImage | null, settings: AppSettings): PipelineState {
@@ -138,16 +178,19 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
   const [retryCounter, setRetryCounter] = useState(0)
 
   const [tracedData, setTracedData] = useState<TraceOutput | null>(null)
+  const [prepared, setPrepared] = useState<PreparedOutput | null>(null)
+  /** The prepared scene that finished warming up: playable. */
+  const [warmed, setWarmed] = useState<PreparedScene | null>(null)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [currentTime, setCurrentTime] = useState(0)
+  const [clock] = useState(createPlaybackClock)
   const [canvasRevision, setCanvasRevision] = useState(0)
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(getPrefersReducedMotion)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rendererRef = useRef<Renderer | null>(null)
-  const currentTimeRef = useRef(0)
   const lastImageIdRef = useRef<string | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
+  const warmedRef = useRef<PreparedScene | null>(null)
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
@@ -158,20 +201,26 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
   }, [])
 
   const validTraced = activeImage && tracedData?.imageId === activeImage.id ? tracedData : null
-  const autoK = validTraced?.autoK ?? null
+  const autoKs = validTraced?.autoKs ?? null
 
-  const timeline = useMemo<Timeline>(() => {
-    return {
-      harmonics: scheduleToHarmonics(settings.schedule, autoK ?? undefined),
-      roundSeconds: settings.roundSeconds,
-      endCardSeconds: END_CARD_SECONDS,
-    }
-  }, [settings.schedule, autoK, settings.roundSeconds])
+  const harmonics = useMemo(() => scheduleToHarmonics(settings.schedule, autoKs), [settings.schedule, autoKs])
+  const timeline = useMemo<Timeline>(
+    () => ({ harmonics, roundSeconds: settings.roundSeconds, endCardSeconds: END_CARD_SECONDS }),
+    [harmonics, settings.roundSeconds],
+  )
 
   const duration = useMemo(() => totalDuration(timeline), [timeline])
   const chimes = useMemo(() => chimeTimes(timeline), [timeline])
 
-  // Stage 1: Image Blob -> trace() -> analyze() -> Spectrum + Ghost
+  // Open audio while the workers are busy, not at the first chime.
+  const activeImageId = activeImage?.id
+  useEffect(() => {
+    if (!activeImageId || !settings.sound) return
+    const id = window.setTimeout(() => openAudio(audioCtxRef), 50)
+    return () => window.clearTimeout(id)
+  }, [activeImageId, settings.sound])
+
+  // Stage 1: Image Blob -> trace -> spectrum, auto schedule and tinted ghost
   useEffect(() => {
     if (!activeImage) {
       lastImageIdRef.current = null
@@ -187,7 +236,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
 
     const runPipeline = async () => {
       setTraceStatus('tracing')
-      setProgress(0.05)
+      setProgress(0)
       setStage('Tracing closed contour…')
       setTraceError(null)
       setRenderError(null)
@@ -209,7 +258,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
           controller.signal,
           (p, s) => {
             if (cancelled) return
-            setProgress(Math.min(0.85, Math.max(0.05, p * 0.85)))
+            setProgress(Math.min(1, Math.max(0, p)) * TRACE_SHARE)
             if (s) setStage(s)
           },
         )
@@ -220,14 +269,16 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         }
 
         setTraceStatus('analyzing')
-        setProgress(0.9)
+        setProgress(TRACE_SHARE)
         setStage('Computing Fourier spectrum…')
 
-        const spectrum = analyze(result.path)
-        const neededK = harmonicsNeeded(spectrum)
+        const analysis = await analyzeTrace(
+          { path: result.path, ghost: result.ghost ?? null, ghostColor: DEFAULT_THEME.ghost },
+          controller.signal,
+        )
 
         if (cancelled || controller.signal.aborted) {
-          result.ghost?.close()
+          analysis.ghost?.close()
           return
         }
 
@@ -240,17 +291,13 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         setTracedData((prev) => {
           prev?.ghost?.close()
           return {
+            ...analysis,
             imageId: activeImage.id,
             traceKey: `${settings.trace.mode}:${settings.trace.threshold}:${settings.trace.invert}`,
-            spectrum,
-            autoK: neededK,
-            ghost: result.ghost ?? null,
             aspect: result.aspect || 1,
           }
         })
         setTraceStatus('done')
-        setProgress(1)
-        setStage('Ready')
       } catch (err) {
         if (cancelled || controller.signal.aborted) return
         if (err instanceof DOMException && err.name === 'AbortError') return
@@ -284,20 +331,56 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     retryCounter,
   ])
 
+  // Stage 2: spectrum + schedule -> every round and the chain placement
+  const preparingFor = useRef<TraceOutput | null>(null)
+  useEffect(() => {
+    if (!validTraced) return
+    // Dragging a schedule control changes it many times a second.
+    const delayMs = preparingFor.current === validTraced ? SCHEDULE_DEBOUNCE_MS : 0
+    preparingFor.current = validTraced
+    const controller = new AbortController()
+    const run = async () => {
+      setTraceError(null)
+      setStage('Preparing rounds…')
+      setProgress(TRACE_SHARE)
+      try {
+        const { spectrum, aspect } = validTraced
+        const scene = await prepareRounds({ spectrum, harmonics, aspect, maxArms: MAX_ARMS }, controller.signal, (p) =>
+          setProgress(TRACE_SHARE + p * (ROUNDS_SHARE - TRACE_SHARE)),
+        )
+        if (!controller.signal.aborted) setPrepared({ source: validTraced, harmonics, scene })
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setTraceError(err instanceof Error ? err.message : String(err))
+        setIsPlaying(false)
+      }
+    }
+    const timerId = window.setTimeout(() => void run(), delayMs)
+    return () => {
+      window.clearTimeout(timerId)
+      controller.abort()
+    }
+  }, [validTraced, harmonics])
+
+  const validPrepared =
+    prepared && prepared.source === validTraced && prepared.harmonics === harmonics ? prepared.scene : null
+
   // Derived Scene from spectrum + timeline + visual flags
   const scene = useMemo<Scene | null>(() => {
-    if (!validTraced) return null
+    if (!validTraced || !validPrepared) return null
     return {
       spectrum: validTraced.spectrum,
       ghost: validTraced.ghost,
+      ghostTinted: validTraced.ghostTinted,
       aspect: validTraced.aspect,
       timeline,
       theme: DEFAULT_THEME,
       showGhost: settings.showGhost,
       showEquations: true,
-      maxArms: 64,
+      maxArms: MAX_ARMS,
+      prepared: validPrepared,
     }
-  }, [validTraced, timeline, settings.showGhost])
+  }, [validTraced, validPrepared, timeline, settings.showGhost])
 
   const drawCanvasFrame = useCallback((time: number): string | null => {
     const canvas = canvasRef.current
@@ -321,49 +404,47 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     }
   }, [])
 
-  // Stage 2: Synchronize imperative Renderer lifecycle with Scene
+  // Stage 3: renderer for the scene, warmed up once per prepared scene, then play
+  const soundRef = useRef(settings.sound)
   useEffect(() => {
-    if (rendererRef.current) {
-      rendererRef.current.dispose()
-      rendererRef.current = null
-    }
-    if (!scene) return
+    soundRef.current = settings.sound
+  }, [settings.sound])
 
+  useEffect(() => {
+    clock.set(0)
+    if (!scene) return
     let cancelled = false
-    try {
-      const nextRenderer = createRenderer(scene)
-      rendererRef.current = nextRenderer
-      currentTimeRef.current = 0
-      queueMicrotask(() => {
+
+    const start = async () => {
+      const renderer = createRenderer(scene)
+      rendererRef.current = renderer
+      if (soundRef.current) openAudio(audioCtxRef)
+      const canvas = canvasRef.current
+      if (scene.prepared !== warmedRef.current && canvas && canvas.width > 0) {
+        await warmUp(renderer, canvas.width, canvas.height, totalDuration(scene.timeline))
         if (cancelled) return
-        setRenderError(null)
-        setCurrentTime(0)
-        setIsPlaying(!prefersReducedMotion)
-        const drawErr = drawCanvasFrame(0)
-        if (drawErr) {
-          setRenderError(drawErr)
-          setIsPlaying(false)
-        }
-      })
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      queueMicrotask(() => {
-        if (cancelled) return
-        setRenderError(message)
-        setIsPlaying(false)
-      })
+      }
+      warmedRef.current = scene.prepared ?? null
+      const drawErr = drawCanvasFrame(0)
+      if (drawErr) throw new Error(drawErr)
+      setWarmed(warmedRef.current)
+      setRenderError(null)
+      setProgress(1)
+      setStage('Ready')
+      setIsPlaying(!prefersReducedMotion)
     }
+    start().catch((err: unknown) => {
+      if (cancelled) return
+      setRenderError(err instanceof Error ? err.message : String(err))
+      setIsPlaying(false)
+    })
 
     return () => {
       cancelled = true
-      if (rendererRef.current) {
-        rendererRef.current.dispose()
-        rendererRef.current = null
-      }
+      rendererRef.current?.dispose()
+      rendererRef.current = null
     }
-  }, [scene, prefersReducedMotion, drawCanvasFrame])
-
-  const effectiveTime = Math.min(duration, currentTime)
+  }, [scene, prefersReducedMotion, drawCanvasFrame, clock])
 
   // A pending re-trace (debounce window) counts as tracing: the scene is stale.
   const traceStale = Boolean(tracedData && tracedData.traceKey !== makeTraceKey(settings.trace))
@@ -375,16 +456,19 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         ? 'analyzing'
         : traceError || renderError
           ? 'error'
-          : scene
-            ? 'ready'
+          : validTraced
+            ? scene && warmed === scene.prepared
+              ? 'ready'
+              : 'preparing'
             : 'tracing'
+  const loading = status === 'tracing' || status === 'analyzing' || status === 'preparing'
 
   const error = !activeImage ? null : traceError ?? renderError
 
-  // Redraw canvas when paused and time, scene, or canvas backing store size changes
+  // Redraw canvas when paused and scene or canvas backing store size changes
   useEffect(() => {
     if (!isPlaying && status === 'ready') {
-      const drawErr = drawCanvasFrame(effectiveTime)
+      const drawErr = drawCanvasFrame(clock.get())
       if (drawErr) {
         queueMicrotask(() => {
           setRenderError(drawErr)
@@ -392,11 +476,11 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         })
       }
     }
-  }, [isPlaying, status, effectiveTime, scene, canvasRevision, drawCanvasFrame])
+  }, [isPlaying, status, scene, canvasRevision, drawCanvasFrame, clock])
 
   // requestAnimationFrame playback loop
   useEffect(() => {
-    if (!isPlaying || !activeImage) return
+    if (!isPlaying || !activeImage || loading) return
     let rafId = 0
     let lastTs: number | null = null
 
@@ -407,7 +491,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
       const dt = Math.min(0.1, Math.max(0, (ts - lastTs) / 1000))
       lastTs = ts
 
-      const prevTime = Math.min(duration, currentTimeRef.current)
+      const prevTime = Math.min(duration, clock.get())
       let nextTime = prevTime + dt
 
       if (settings.sound) {
@@ -422,8 +506,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
 
       if (nextTime >= duration) {
         nextTime = duration
-        currentTimeRef.current = nextTime
-        setCurrentTime(nextTime)
+        clock.set(nextTime)
         if (status === 'ready') {
           const drawErr = drawCanvasFrame(nextTime)
           if (drawErr) setRenderError(drawErr)
@@ -432,8 +515,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
         return
       }
 
-      currentTimeRef.current = nextTime
-      setCurrentTime(nextTime)
+      clock.set(nextTime)
       if (status === 'ready') {
         const drawErr = drawCanvasFrame(nextTime)
         if (drawErr) {
@@ -447,7 +529,7 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
 
     rafId = window.requestAnimationFrame(tick)
     return () => window.cancelAnimationFrame(rafId)
-  }, [isPlaying, activeImage, duration, chimes, settings.sound, status, drawCanvasFrame])
+  }, [isPlaying, activeImage, loading, duration, chimes, settings.sound, status, drawCanvasFrame, clock])
 
   // Cleanup resources on unmount
   useEffect(() => {
@@ -464,68 +546,44 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
   // Safari/iOS only allow audio started inside a user gesture: create/resume
   // the AudioContext synchronously from play/toggle handlers.
   const unlockAudio = useCallback(() => {
-    if (typeof window === 'undefined') return
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
-    try {
-      if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx()
-      if (audioCtxRef.current.state === 'suspended') void audioCtxRef.current.resume()
-    } catch {
-      // best-effort
-    }
-  }, [])
+    if (settings.sound) openAudio(audioCtxRef)
+  }, [settings.sound])
 
   const play = useCallback(() => {
+    if (loading) return
     unlockAudio()
-    if (currentTimeRef.current >= duration) {
-      currentTimeRef.current = 0
-      setCurrentTime(0)
-    }
+    if (clock.get() >= duration) clock.set(0)
     setIsPlaying(true)
-  }, [duration, unlockAudio])
+  }, [loading, duration, unlockAudio, clock])
 
   const pause = useCallback(() => {
     setIsPlaying(false)
   }, [])
 
   const togglePlay = useCallback(() => {
-    unlockAudio()
-    setIsPlaying((prev) => {
-      if (!prev && currentTimeRef.current >= duration) {
-        currentTimeRef.current = 0
-        setCurrentTime(0)
-      }
-      return !prev
-    })
-  }, [duration, unlockAudio])
-
-  const restart = useCallback(() => {
-    unlockAudio()
-    currentTimeRef.current = 0
-    setCurrentTime(0)
-    if (status === 'ready') {
-      const drawErr = drawCanvasFrame(0)
-      if (drawErr) setRenderError(drawErr)
-    }
-    if (!prefersReducedMotion) {
-      setIsPlaying(true)
-    }
-  }, [status, drawCanvasFrame, prefersReducedMotion, unlockAudio])
+    if (isPlaying) pause()
+    else play()
+  }, [isPlaying, play, pause])
 
   const seek = useCallback(
     (seconds: number) => {
+      if (loading) return
       const clamped = Math.min(duration, Math.max(0, seconds))
-      currentTimeRef.current = clamped
-      setCurrentTime(clamped)
+      clock.set(clamped)
       if (status === 'ready') {
         const drawErr = drawCanvasFrame(clamped)
         if (drawErr) setRenderError(drawErr)
       }
     },
-    [duration, status, drawCanvasFrame],
+    [loading, duration, status, drawCanvasFrame, clock],
   )
+
+  const restart = useCallback(() => {
+    if (loading) return
+    unlockAudio()
+    seek(0)
+    if (!prefersReducedMotion) setIsPlaying(true)
+  }, [loading, seek, prefersReducedMotion, unlockAudio])
 
   const retry = useCallback(() => {
     setRetryCounter((c) => c + 1)
@@ -540,21 +598,19 @@ export function usePipeline(activeImage: StoredImage | null, settings: AppSettin
     setCanvasRevision((r) => r + 1)
   }, [])
 
-  const frameInfo = useMemo(() => frameAt(timeline, effectiveTime), [timeline, effectiveTime])
-
   return {
     status,
+    loading,
     progress: activeImage ? progress : 0,
     stage: activeImage ? stage : '',
     error,
     warnings: activeImage ? warnings : [],
     traceMeta: activeImage ? traceMeta : null,
     scene: activeImage ? scene : null,
-    autoK,
+    autoKs,
     timeline,
     duration,
-    currentTime: effectiveTime,
-    frameInfo,
+    clock,
     isPlaying: Boolean(activeImage) && isPlaying,
     prefersReducedMotion,
     play,

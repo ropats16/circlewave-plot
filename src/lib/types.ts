@@ -11,6 +11,7 @@
  * (caller must not reuse them). Cancellation is via AbortSignal; aborted
  * promises reject with DOMException('AbortError'). Progress is 0..1.
  */
+import type { PreparedScene } from './render/prepare'
 
 // ---------- path ----------
 
@@ -107,7 +108,8 @@ export interface Epicycle {
 // analyze(path: PointPath): Spectrum
 // reconstruct(spectrum, k, outSamples): PointPath   (truncated to harmonics 0..k, outSamples power of 2)
 // epicycles(spectrum, axis: 'x'|'y', k, maxArms): Epicycle[]  (k ascending, k=1..min(k,maxArms))
-// harmonicsNeeded(spectrum, tolerance?): number     (smallest K with tail RMS <= tolerance, clamped to [8, MAX_K])
+// errorCurve(spectrum): Float64Array                 (RMS error of the truncation to K harmonics, per K)
+// harmonicsNeeded(spectrum, tolerance?): number     (smallest K with RMS error <= tolerance, clamped to [8, MAX_K])
 
 // ---------- timeline ----------
 
@@ -159,6 +161,8 @@ export const DEFAULT_THEME: Theme = {
 export interface Scene {
   spectrum: Spectrum
   ghost: ImageBitmap | null
+  /** True when `ghost` is already line-on-transparent in the theme's ghost color. */
+  ghostTinted?: boolean
   aspect: number
   timeline: Timeline
   theme: Theme
@@ -167,6 +171,10 @@ export interface Scene {
   /** Max epicycles drawn per chain; remainder drawn as one faint residual arm
    *  so chain tips always project exactly onto the pen. Default 64. */
   maxArms: number
+  /** Every round and the chain placement, built off the main thread (see
+   *  `prepareScene`). Shared by preview and export. Without it the renderer
+   *  builds it on creation. */
+  prepared?: PreparedScene
 }
 
 export interface RenderOptions {
@@ -178,9 +186,8 @@ export interface RenderOptions {
   watermarkText: string | null
 }
 
-/** Stateful renderer: keeps an offscreen accumulated-trace canvas and the
- *  reconstructed path cache (current + next round). Call draw() for any time;
- *  it rebuilds caches on seek/backwards jumps. */
+/** Stateful renderer: keeps an offscreen accumulated-trace canvas. Call draw()
+ *  for any time; it redraws the trace on seek/backwards jumps. */
 export interface Renderer {
   draw(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, time: number, opts: RenderOptions): FrameInfo
   /** Release caches. */
