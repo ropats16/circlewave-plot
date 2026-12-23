@@ -3,7 +3,9 @@ import { analyzeTrace, prepareRounds } from '../lib/prepare'
 import { computeLayout, createRenderer, loadLookFont, LOOKS } from '../lib/render'
 import type { Analysis } from '../lib/prepare'
 import type { PreparedScene } from '../lib/render'
-import { chimeTimes, createTimeline, totalDuration } from '../lib/timeline'
+import { renderScore } from '../lib/export/score'
+import { createTimeline, totalDuration } from '../lib/timeline'
+import { ScorePlayer } from './scorePlayer'
 import { trace } from '../lib/trace'
 import type {
   AppSettings,
@@ -61,6 +63,8 @@ function getPrefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+const SCORE_WAIT_MS = 1500
+
 type AudioRef = { current: AudioContext | null }
 
 /** Create or resume the AudioContext. Creating one blocks the main thread for
@@ -78,47 +82,6 @@ function openAudio(ref: AudioRef): AudioContext | null {
     // Audio is best-effort.
   }
   return ref.current
-}
-
-/** Synthesize a clean crystalline harmonic chime via Web Audio API. */
-function playRoundChime(audioCtxRef: AudioRef, roundIndex: number): void {
-  const ctx = openAudio(audioCtxRef)
-  if (!ctx) return
-  try {
-    const now = ctx.currentTime
-    const semitones = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24]
-    const semi = semitones[roundIndex % semitones.length]
-    const freq = 440 * 2 ** (semi / 12)
-
-    const osc = ctx.createOscillator()
-    const overtone = ctx.createOscillator()
-    const gain = ctx.createGain()
-
-    osc.type = 'sine'
-    osc.frequency.setValueAtTime(freq, now)
-    overtone.type = 'triangle'
-    overtone.frequency.setValueAtTime(freq * 2, now)
-
-    gain.gain.setValueAtTime(0.0001, now)
-    gain.gain.exponentialRampToValueAtTime(0.06, now + 0.015)
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42)
-
-    const overGain = ctx.createGain()
-    overGain.gain.setValueAtTime(0.015, now)
-    overGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22)
-
-    osc.connect(gain)
-    overtone.connect(overGain)
-    overGain.connect(gain)
-    gain.connect(ctx.destination)
-
-    osc.start(now)
-    overtone.start(now)
-    osc.stop(now + 0.45)
-    overtone.stop(now + 0.25)
-  } catch {
-    // Audio playback is best-effort; ignore browser autoplay restrictions.
-  }
 }
 
 /**
@@ -171,6 +134,8 @@ export function usePipeline(activeImage: Picture | null, settings: AppSettings):
   const rendererRef = useRef<Renderer | null>(null)
   const lastImageIdRef = useRef<string | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
+  const scoreRef = useRef<AudioBuffer | null>(null)
+  const playerRef = useRef<ScorePlayer | null>(null)
   const warmedRef = useRef<PreparedScene | null>(null)
 
   useEffect(() => {
@@ -186,15 +151,30 @@ export function usePipeline(activeImage: Picture | null, settings: AppSettings):
   const timeline = useMemo(() => createTimeline(harmonics), [harmonics])
 
   const duration = useMemo(() => totalDuration(timeline), [timeline])
-  const chimes = useMemo(() => chimeTimes(timeline), [timeline])
 
-  // Open audio while the workers are busy, not at the first chime.
+  // Open audio while the workers are busy, not when playback starts.
   const activeImageId = activeImage?.id
   useEffect(() => {
     if (!activeImageId || !settings.sound) return
     const id = window.setTimeout(() => openAudio(audioCtxRef), 50)
     return () => window.clearTimeout(id)
   }, [activeImageId, settings.sound])
+
+  // The soundtrack. If it is not ready when playback starts, it joins in.
+  useEffect(() => {
+    if (!settings.sound || timeline.harmonics.length === 0) return
+    let cancelled = false
+    renderScore(timeline).then(
+      (buffer) => {
+        if (!cancelled) scoreRef.current = buffer
+      },
+      () => {}, // Audio is best-effort.
+    )
+    return () => {
+      cancelled = true
+      scoreRef.current = null
+    }
+  }, [timeline, settings.sound])
 
   // Stage 1: Image Blob -> trace -> spectrum, rounds and ghost mask
   useEffect(() => {
@@ -386,6 +366,14 @@ export function usePipeline(activeImage: Picture | null, settings: AppSettings):
           await warmUp(renderer, canvas.width, canvas.height, end)
           if (cancelled) return
         }
+        if (soundRef.current) {
+          // Wait for the soundtrack, so that its first chord is heard, but not for long.
+          await Promise.race([
+            renderScore(scene.timeline).catch(() => {}),
+            new Promise((resolve) => window.setTimeout(resolve, SCORE_WAIT_MS)),
+          ])
+          if (cancelled) return
+        }
         warmedRef.current = scene.prepared ?? null
         // Without motion, show the finished drawing.
         clock.set(prefersReducedMotion ? end : 0)
@@ -469,14 +457,9 @@ export function usePipeline(activeImage: Picture | null, settings: AppSettings):
       const prevTime = Math.min(duration, clock.get())
       let nextTime = prevTime + dt
 
-      if (settings.sound) {
-        for (let i = 0; i < chimes.length; i++) {
-          const chimeAt = chimes[i]
-          if (prevTime < chimeAt && nextTime >= chimeAt) {
-            playRoundChime(audioCtxRef, i)
-            break
-          }
-        }
+      if (settings.sound && scoreRef.current && audioCtxRef.current) {
+        playerRef.current ??= new ScorePlayer(audioCtxRef.current)
+        playerRef.current.sync(scoreRef.current, prevTime)
       }
 
       if (nextTime >= duration) {
@@ -502,9 +485,18 @@ export function usePipeline(activeImage: Picture | null, settings: AppSettings):
       rafId = window.requestAnimationFrame(tick)
     }
 
+    // Frames stop while the tab is hidden, so the sound must too.
+    const onVisibility = () => {
+      if (document.hidden) playerRef.current?.stop()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     rafId = window.requestAnimationFrame(tick)
-    return () => window.cancelAnimationFrame(rafId)
-  }, [isPlaying, activeImage, loading, duration, chimes, settings.sound, status, drawCanvasFrame, clock])
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      document.removeEventListener('visibilitychange', onVisibility)
+      playerRef.current?.stop()
+    }
+  }, [isPlaying, activeImage, loading, duration, settings.sound, status, drawCanvasFrame, clock])
 
   // Cleanup resources on unmount
   useEffect(() => {
@@ -514,6 +506,7 @@ export function usePipeline(activeImage: Picture | null, settings: AppSettings):
       if (audioCtxRef.current) {
         void audioCtxRef.current.close()
         audioCtxRef.current = null
+        playerRef.current = null
       }
     }
   }, [])
