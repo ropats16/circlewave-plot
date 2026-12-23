@@ -187,6 +187,14 @@ describe('chooseRoute', () => {
     expect(route(paint(W, W, (x, y) => (ring(x, y) ? [20, 20, 20] : disc(x, y) ? [240, 160, 70] : [120, 190, 235]))).mode).toBe('photo')
   })
 
+  it('sends a small photo on a plain backdrop to photo', () => {
+    for (const back of [255, 200, 0]) {
+      // A face-sized patch that shades from light to dark, most of the picture empty.
+      const pic = paint(W, W, (x, y) => (disc(x, y, 34) ? [2.4 * (x - 110), 2.2 * (x - 110), 2 * (x - 110)] : [back, back, back]))
+      expect(route(pic).mode).toBe('photo')
+    }
+  })
+
   it('keeps logos and silhouettes as line art', () => {
     expect(route(paint(W, W, (x, y) => (disc(x, y) ? [0, 0, 0] : [255, 255, 255]))).mode).toBe('lineart')
   })

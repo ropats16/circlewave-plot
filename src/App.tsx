@@ -14,7 +14,7 @@ import { checkPicture } from './lib/trace'
 import { deleteImage, listImages, loadSettings, saveImage, saveSettings } from './lib/storage'
 import { ACCEPTED_INPUT_ATTR, DEFAULT_APP_SETTINGS, DEFAULT_TRACE_FIX, validateUploadFile } from './lib/storage/helpers'
 import type { AppSettings, AspectPreset, LookId, Picture, StoredImage } from './lib/types'
-import { CREATOR_HANDLE, CREATOR_URL } from './lib/types'
+import { CREATOR_HANDLE, CREATOR_URL, MAKER_HANDLE, MAKER_URL } from './lib/types'
 
 const SHAPES: { value: AspectPreset; label: string }[] = [
   { value: '9:16', label: 'Reel' },
@@ -277,12 +277,20 @@ export default function App() {
           <FixPanel picture={picture} fix={trace} warnings={pipeline.warnings} onChange={(t) => update({ trace: t })} />
         </Disclosure>
       )}
-      <span>
-        Idea:{' '}
-        <a href={CREATOR_URL} target="_blank" rel="noopener noreferrer">
-          {CREATOR_HANDLE}
-        </a>
-      </span>
+      <div className="credits">
+        <span>
+          Made by{' '}
+          <a href={MAKER_URL} target="_blank" rel="noopener noreferrer">
+            {MAKER_HANDLE}
+          </a>
+        </span>
+        <span>
+          Idea:{' '}
+          <a href={CREATOR_URL} target="_blank" rel="noopener noreferrer">
+            {CREATOR_HANDLE}
+          </a>
+        </span>
+      </div>
     </div>
   )
 
