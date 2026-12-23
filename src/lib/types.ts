@@ -233,4 +233,6 @@ export const MAX_K = 65536
 export const WATERMARK_TEXT = 'aibuildspace.com'
 export const CREATOR_HANDLE = '@leonardodavinci.si'
 export const CREATOR_URL = 'https://www.instagram.com/leonardodavinci.si/'
+export const MAKER_HANDLE = '@ropats16'
+export const MAKER_URL = 'https://x.com/ropats16'
 export const ASPECTS: Record<AspectPreset, number> = { '9:16': 9 / 16, '1:1': 1, '16:9': 16 / 9 }

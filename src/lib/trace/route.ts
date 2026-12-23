@@ -16,6 +16,9 @@ export interface GroundFit {
   ground: number
   /** Share of pixels that are flat, in-between tone. */
   tone: number
+  /** Share of what is drawn that is shaded inside, as a photo's subject is. Strokes
+   *  are too thin to have an inside, and solid shapes are the same all over. */
+  shaded: number
   /** How far ink stands off the ground, 0..255. */
   contrast: number
   /** Light level of the sheet at a pixel. */
@@ -132,7 +135,49 @@ export function fitGround(gray: Uint8Array, w: number, h: number, rgba?: ArrayLi
     const b = mid(blues)
     for (let i = 0; i < reds.length; i++) if (Math.hypot(reds[i] - r, blues[i] - b) > 45) tone++
   }
-  return { even: even / tiles.length, ground: ground / total, tone: tone / total, contrast, sheet }
+  const shaded = shading(gray, w, h, step, sheet, near)
+  return { even: even / tiles.length, ground: ground / total, tone: tone / total, shaded, contrast, sheet }
+}
+
+/** Of the pixels off the ground, the share that lies deep inside a shape and
+ *  differs from that shape's usual level. */
+function shading(gray: Uint8Array, w: number, h: number, step: number, sheet: GroundFit['sheet'], near: number): number {
+  const cols = Math.ceil(w / step)
+  const rows = Math.ceil(h / step)
+  const reach = Math.max(2, Math.round(Math.max(cols, rows) / 140))
+  // Summed area table of ground pixels, to ask whether a square holds any.
+  const sums = new Uint32Array((cols + 1) * (rows + 1))
+  let off = 0
+  for (let y = 0; y < rows; y++) {
+    let row = 0
+    for (let x = 0; x < cols; x++) {
+      if (Math.abs(sheet(x * step, y * step) - gray[y * step * w + x * step]) <= near) row++
+      else off++
+      sums[(y + 1) * (cols + 1) + x + 1] = sums[y * (cols + 1) + x + 1] + row
+    }
+  }
+  const levels = new Uint32Array(256)
+  let deep = 0
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const x0 = Math.max(0, x - reach)
+      const x1 = Math.min(cols, x + reach + 1)
+      const y0 = Math.max(0, y - reach) * (cols + 1)
+      const y1 = Math.min(rows, y + reach + 1) * (cols + 1)
+      if (sums[y1 + x1] - sums[y0 + x1] - sums[y1 + x0] + sums[y0 + x0] > 0) continue
+      levels[gray[y * step * w + x * step]]++
+      deep++
+    }
+  }
+  // The usual level: the fullest band of the histogram.
+  const band = Math.round(near)
+  let usual = 0
+  for (let v = 0; v < 256; v++) {
+    let n = 0
+    for (let u = Math.max(0, v - band); u <= Math.min(255, v + band); u++) n += levels[u]
+    if (n > usual) usual = n
+  }
+  return off > 0 ? (deep - usual) / off : 0
 }
 
 export interface Route {
@@ -150,6 +195,8 @@ export function lacksLines(fit: GroundFit): boolean {
 
 function isLineArt(f: GroundFit): boolean {
   if (f.contrast < 28 || f.ground < 0.66 || f.even < 0.7) return false
+  // A photo or a shaded sketch on a plain backdrop: mostly ground, but not lines.
+  if (f.shaded > 0.035) return false
   // A solid shape or a big logo leaves less ground, but has no tone at all.
   return f.even >= 0.9 ? f.tone <= 0.06 : f.tone <= 0.012
 }

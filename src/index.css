@@ -542,6 +542,14 @@
     }
   }
 
+  .credits {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    column-gap: 12px;
+  }
+
   .foot,
   .privacy {
     position: relative;
