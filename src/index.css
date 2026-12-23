@@ -542,12 +542,9 @@
     }
   }
 
-  .credits {
-    display: flex;
+  .idea {
     flex: 1 0 100%;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    column-gap: 12px;
+    font-size: 0.75em;
   }
 
   .foot,

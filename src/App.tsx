@@ -277,20 +277,18 @@ export default function App() {
           <FixPanel picture={picture} fix={trace} warnings={pipeline.warnings} onChange={(t) => update({ trace: t })} />
         </Disclosure>
       )}
-      <div className="credits">
-        <span>
-          Made by{' '}
-          <a href={MAKER_URL} target="_blank" rel="noopener noreferrer">
-            {MAKER_HANDLE}
-          </a>
-        </span>
-        <span>
-          Idea:{' '}
-          <a href={CREATOR_URL} target="_blank" rel="noopener noreferrer">
-            {CREATOR_HANDLE}
-          </a>
-        </span>
-      </div>
+      <span>
+        Made by{' '}
+        <a href={MAKER_URL} target="_blank" rel="noopener noreferrer">
+          {MAKER_HANDLE}
+        </a>
+      </span>
+      <span className="idea">
+        Idea inspired by video from{' '}
+        <a href={CREATOR_URL} target="_blank" rel="noopener noreferrer">
+          {CREATOR_HANDLE}
+        </a>
+      </span>
     </div>
   )
 
