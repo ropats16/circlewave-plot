@@ -14,7 +14,6 @@ export const graph: Look = {
   bloom: 0,
   previous: 0.1,
   original: { color: '#111614', opacity: 0.2 },
-  textAt: 'row',
 
   backdrop(ctx, { width: w, height: h, unit, center }) {
     const k = unit / 1080

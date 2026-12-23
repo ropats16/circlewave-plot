@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { circlePath, fixturePath } from '../fixtures'
 import type { Epicycle, LookId, PointPath, Scene, Spectrum } from '../types'
 import { WATERMARK_TEXT } from '../types'
-import { textStrip } from './layout'
+import { equationStrip, restingRect, textStrip } from './layout'
 import {
   chooseOutSamples,
   computeLayout,
@@ -452,10 +452,19 @@ describe('createRenderer stateful behavior', () => {
           expect(terms(line)).toBeGreaterThan(1)
           expect(line.endsWith('\u2026')).toBe(true)
         }
-        const top = Math.min(...main.textYs) - 23
-        expect(top).toBeGreaterThan(height - textStrip({ width, height, unit: 1080 }))
-        const { drawRect } = computeLayout(width, height, 0.75)
-        expect(top).toBeGreaterThan(drawRect.y + drawRect.height + 10)
+        const canvas = { width, height, unit: 1080 }
+        const layout = computeLayout(width, height, 0.75)
+        const equation = main.textYs.filter((y) => y < height / 2)
+        const count = main.textYs.filter((y) => y > height / 2)
+        expect(Math.max(...equation) + 8).toBeLessThan(equationStrip(canvas))
+        expect(Math.min(...count) - 40).toBeGreaterThan(height - textStrip(canvas))
+        // The drawing stays between them, at work and at rest.
+        for (const r of [layout.drawRect, restingRect(layout)]) {
+          expect(r.y).toBeGreaterThan(equationStrip(canvas))
+          expect(r.y + r.height).toBeLessThan(height - textStrip(canvas))
+          expect(r.x).toBeGreaterThan(0)
+          expect(r.x + r.width).toBeLessThan(width)
+        }
       }
       renderer.dispose()
     }

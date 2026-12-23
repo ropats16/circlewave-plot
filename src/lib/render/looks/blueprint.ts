@@ -36,7 +36,6 @@ export const blueprint: Look = {
   bloom: 0.22,
   previous: 0.16,
   original: { color: CHALK, opacity: 0.28 },
-  textAt: 'row',
 
   backdrop(ctx, { width: w, height: h, unit, center }) {
     const k = unit / 1080
