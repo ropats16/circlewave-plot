@@ -1,6 +1,6 @@
 /**
  * Deterministic offline video export (mediabunny + WebCodecs) with synthesized
- * chime audio and real-time MediaRecorder fallback. Watermark is mandatory on
+ * soundtrack and real-time MediaRecorder fallback. Watermark is mandatory on
  * every exported frame.
  */
 
@@ -20,12 +20,12 @@ import { createRenderer, loadLookFont } from '../render/index'
 import { totalDuration } from '../timeline'
 import type { ExportResult, ExportSettings, Scene } from '../types'
 import { WATERMARK_TEXT } from '../types'
-import { getChimeTimesInBounds, renderChimeTrack, scheduleChime } from './chime'
+import { renderScore } from './score'
 
-export { CHIME_PARTIALS, getChimeTimesInBounds, playChime, renderChimeTrack, scheduleChime } from './chime'
+export { renderScore, scoreNotes } from './score'
 
 const AUDIO_SAMPLE_RATE = 48000
-const AUDIO_CHANNELS = 1 // mono chime: halves PCM memory on long exports
+const AUDIO_CHANNELS = 2
 const AUDIO_BITRATE = 128_000
 
 export interface ValidatedExportConfig {
@@ -222,11 +222,11 @@ async function exportWithWebCodecs(
     throw new Error('Failed to acquire 2D canvas context for export')
   }
 
-  // Synthesize chime track before starting muxer; degrade gracefully to silent if offline audio fails.
+  // Render the soundtrack before starting muxer; degrade gracefully to silent if offline audio fails.
   let audioBuffer: AudioBuffer | null = null
   if (target.audioCodec) {
     try {
-      audioBuffer = await renderChimeTrack(scene.timeline, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS)
+      audioBuffer = await renderScore(scene.timeline)
     } catch {
       audioBuffer = null
     }
@@ -383,7 +383,7 @@ async function exportWithMediaRecorder(
   const videoStream = canvas.captureStream(config.fps)
   const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()]
 
-  // Optional live-synthesized chime audio routed into MediaRecorder stream
+  // Optional soundtrack routed into MediaRecorder stream
   let audioCtx: AudioContext | null = null
   const AudioCtxCtor =
     globalThis.AudioContext ??
@@ -396,11 +396,10 @@ async function exportWithMediaRecorder(
         await raceAbort(audioCtx.resume().catch(() => {}), signal)
       }
       const dest = audioCtx.createMediaStreamDestination()
-      const startAudioTime = audioCtx.currentTime + 0.05
-      const times = getChimeTimesInBounds(scene.timeline)
-      for (let i = 0; i < times.length; i++) {
-        scheduleChime(audioCtx, dest, startAudioTime + times[i], 0.85)
-      }
+      const source = audioCtx.createBufferSource()
+      source.buffer = await raceAbort(renderScore(scene.timeline), signal)
+      source.connect(dest)
+      source.start(audioCtx.currentTime + 0.05)
       tracks.push(...dest.stream.getAudioTracks())
     } catch (err) {
       if (audioCtx) {

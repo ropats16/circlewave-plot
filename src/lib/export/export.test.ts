@@ -3,10 +3,9 @@ import { chimeTimes } from '../timeline'
 import type { ExportSettings, Scene, Spectrum } from '../types'
 import { WATERMARK_TEXT } from '../types'
 import {
-  CHIME_PARTIALS,
   exportVideo,
-  getChimeTimesInBounds,
   normalizeExportDimensions,
+  scoreNotes,
   selectMediaRecorderMimeType,
   validateExportSettings,
 } from './index'
@@ -98,24 +97,29 @@ describe('selectMediaRecorderMimeType', () => {
   })
 })
 
-describe('chime synthesis schedule & headroom', () => {
-  it('schedules all 11 chimes for default 60s timeline', () => {
-    const tl = { harmonics: KS, roundSeconds: KS.map(() => 5), endCardSeconds: 5 }
-    const times = getChimeTimesInBounds(tl)
-    expect(times).toHaveLength(11)
-    expect(times).toEqual(chimeTimes(tl))
+describe('soundtrack', () => {
+  const tl = { harmonics: KS, roundSeconds: KS.map((_, i) => 2.2 + i * 0.3), endCardSeconds: 3 }
+  const notes = scoreNotes(tl)
+
+  it('plays a chord when each round finishes, and one at the start', () => {
+    for (const at of [0, ...chimeTimes(tl)]) {
+      expect(notes.some((n) => n.voice === 'piano' && Math.abs(n.at - at) < 1e-9)).toBe(true)
+    }
   })
 
-  it('drops chimes at or beyond totalDuration when endCardSeconds is 0', () => {
-    const tl = { harmonics: [1, 3, 8], roundSeconds: [5, 5, 5], endCardSeconds: 0 }
-    const times = getChimeTimesInBounds(tl)
-    expect(times).toEqual([5, 10])
+  it('stays soft: no high or loud notes', () => {
+    for (const n of notes) {
+      expect(n.pitch).toBeGreaterThanOrEqual(40)
+      expect(n.pitch).toBeLessThanOrEqual(81)
+      expect(n.gain).toBeLessThanOrEqual(0.1)
+    }
   })
 
-  it('keeps total partial gain safely below 1.0 to avoid clipping', () => {
-    const sumGain = CHIME_PARTIALS.reduce((acc, p) => acc + p.gain, 0)
-    expect(sumGain).toBeGreaterThan(0.3)
-    expect(sumGain).toBeLessThan(0.85)
+  it('keeps every note inside the video', () => {
+    const short = { harmonics: [1, 3], roundSeconds: [5, 5], endCardSeconds: 0 }
+    for (const n of scoreNotes(short)) expect(n.at).toBeLessThan(10)
+    expect(scoreNotes({ harmonics: [], roundSeconds: [], endCardSeconds: 3 })).toEqual([])
+    expect(scoreNotes({ harmonics: [1], roundSeconds: [6], endCardSeconds: 3 }).length).toBeGreaterThan(5)
   })
 })
 
