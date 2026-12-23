@@ -35,8 +35,8 @@ export interface Look {
   previous: number
   /** Color and opacity of the user's picture under the drawing. */
   original: { color: string; opacity: number }
-  /** Count bottom left and watermark bottom right, or both stacked bottom right. */
-  textAt: 'row' | 'corner'
+  /** Share of the canvas width the equation may take, if not all of it. */
+  equationWidth?: number
   backdrop(ctx: Canvas2DContext, stage: Stage): void
   /** Things that move slowly behind the drawing: a function of `time` (seconds)
    *  alone, so preview and saved video match. */

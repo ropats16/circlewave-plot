@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { analyze, epicycles, reconstruct } from '../fourier/index'
 import type { PointPath } from '../types'
 import { evaluateChains, sampleClosedPath } from './epicycles'
-import { computeLayout, textStrip } from './layout'
+import { computeLayout, equationStrip, textStrip } from './layout'
 import type { RenderLayout } from './layout'
 import { chainExtent, placeChains } from './placement'
 
@@ -97,7 +97,7 @@ describe('placeChains', () => {
 
         for (const b of boxes) {
           expect(b.x0).toBeGreaterThan(0.01 * u)
-          expect(b.y0).toBeGreaterThan(0.01 * u)
+          expect(b.y0).toBeGreaterThan(equationStrip(layout))
           expect(b.x1).toBeLessThan(w - 0.01 * u)
           // Circle count and watermark, in every look.
           expect(b.y1).toBeLessThan(h - textStrip(layout))

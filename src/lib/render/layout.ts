@@ -49,14 +49,19 @@ export function sanitizeAspect(aspect: number): number {
   return Math.min(10, Math.max(0.1, aspect))
 }
 
-/** Bottom margin up to the text's baseline, px. */
+/** Margin from the top or bottom edge to the text there, px. */
 export function textMargin(canvas: { width: number; height: number; unit: number }): number {
   return canvas.unit * (canvas.height > canvas.width * 1.2 ? 0.1 : 0.07)
 }
 
-/** Height of the strip along the bottom that holds the text, equation included, px. */
+/** Height of the strip along the bottom that holds the circle count and watermark, px. */
 export function textStrip(canvas: { width: number; height: number; unit: number }): number {
-  return textMargin(canvas) + canvas.unit * 0.126
+  return textMargin(canvas) + canvas.unit * 0.066
+}
+
+/** Height of the strip along the top that holds the equation, px. */
+export function equationStrip(canvas: { width: number; height: number; unit: number }): number {
+  return textMargin(canvas) + canvas.unit * 0.066
 }
 
 interface Area {
@@ -68,11 +73,11 @@ interface Area {
 
 /** Room for the drawing, in units of min(w, h): with the circles in a band above
  *  it, or in a band on its left. */
-function drawingAreas(w: number, h: number, strip: number): Area[] {
+function drawingAreas(w: number, h: number, strip: number, head: number): Area[] {
   const bottom = h - strip - (h > 1.2 * w ? 0.019 : 0)
   return [
-    { left: 0.12, right: w - 0.093, top: h > 1.2 * w ? 0.555 : 0.34, bottom },
-    { left: w > 1.2 * h ? 0.42 : 0.36, right: w - 0.08, top: 0.08, bottom },
+    { left: 0.12, right: w - 0.093, top: head + (h > 1.2 * w ? 0.44 : 0.26), bottom },
+    { left: w > 1.2 * h ? 0.42 : 0.36, right: w - 0.08, top: head + 0.01, bottom },
   ]
 }
 
@@ -100,14 +105,18 @@ export function computeLayout(
   const normWidth = safeAspect >= 1 ? 1 : safeAspect
   const normHeight = safeAspect >= 1 ? 1 / safeAspect : 1
 
-  const strip = textStrip({ width: safeW, height: safeH, unit }) / unit
-  const [area, scale] = drawingAreas(safeW / unit, safeH / unit, strip)
+  const canvas = { width: safeW, height: safeH, unit }
+  const strip = textStrip(canvas) / unit
+  const head = equationStrip(canvas)
+  const [area, scale] = drawingAreas(safeW / unit, safeH / unit, strip, head / unit)
     .map((a): [Area, number] => [a, unit * Math.min((a.right - a.left) / normWidth, (a.bottom - a.top) / normHeight)])
     .reduce((best, next) => (next[1] > best[1] ? next : best))
 
-  const center = { x: ((area.left + area.right) / 2) * unit, y: ((area.top + area.bottom) / 2) * unit }
   const drawW = normWidth * scale
   const drawH = normHeight * scale
+  // In a tall area a wide drawing sits above the middle, nearer to its circles.
+  const spare = (area.bottom - area.top) * unit - drawH
+  const center = { x: ((area.left + area.right) / 2) * unit, y: area.top * unit + spare * 0.35 + drawH / 2 }
   const drawRect: Rect = { x: center.x - drawW / 2, y: center.y - drawH / 2, width: drawW, height: drawH }
 
   // Fallback chain spots, used only when placement finds no free space.
@@ -121,13 +130,28 @@ export function computeLayout(
     scale,
     normWidth,
     normHeight,
-    xChainOrigin: { x: center.x, y: drawRect.y / 2 },
+    xChainOrigin: { x: center.x, y: (head + drawRect.y) / 2 },
     yChainOrigin: { x: drawRect.x / 2, y: center.y },
-    xChainRadius: radius(drawRect.y),
+    xChainRadius: radius(drawRect.y - head),
     yChainRadius: radius(drawRect.x),
     dcX,
     dcY,
   }
+}
+
+/** How far the finished drawing may grow: it is enlarged as an image. */
+const MAX_GROWTH = 1.12
+
+/** Where the finished drawing rests once the circles are gone: in the middle
+ *  between the two strips of text, as large as fits. */
+export function restingRect(layout: RenderLayout): Rect {
+  const { width, height, unit, drawRect } = layout
+  const top = equationStrip(layout)
+  const bottom = height - textStrip(layout)
+  const grow = Math.max(1, Math.min(MAX_GROWTH, (width - 0.18 * unit) / drawRect.width, (bottom - top - 0.04 * unit) / drawRect.height))
+  const w = drawRect.width * grow
+  const h = drawRect.height * grow
+  return { x: (width - w) / 2, y: (top + bottom - h) / 2, width: w, height: h }
 }
 
 /** Map a normalized path coordinate (x, y) to screen pixels. */

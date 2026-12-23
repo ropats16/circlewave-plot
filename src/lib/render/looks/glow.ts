@@ -35,7 +35,6 @@ export const glow: Look = {
   bloom: 1,
   previous: 0.1,
   original: { color: '#fff', opacity: 0.3 },
-  textAt: 'row',
 
   backdrop(ctx, { width: w, height: h, unit, center }) {
     const k = unit / 1080

@@ -5,7 +5,7 @@
  * large as fits up to a target size, x preferring above the drawing and y its
  * left. A wire then joins its tip to the pen.
  * "Fits" uses the chain's real extent over all t and all rounds, against the
- * drawing's ink hull, the text strip along the bottom and the margins.
+ * drawing's ink hull, the text strips along the top and bottom and the margins.
  *
  * Pure. Works in units of min(width, height) on a canonical canvas shape, so a
  * preview and an export of the same aspect always agree.
@@ -13,7 +13,7 @@
 import type { Epicycle, PointPath } from '../types'
 import { sampleClosedPath } from './epicycles'
 import type { Point2D, RenderLayout } from './layout'
-import { computeLayout, textStrip } from './layout'
+import { computeLayout, equationStrip, textStrip } from './layout'
 
 /** Bounds relative to the chain origin, in normalized (scale 1) units. */
 export interface Extent {
@@ -96,7 +96,7 @@ export function chainExtent(
 /** Grid cells per unit of min(width, height). */
 const CELLS = 72
 /** Preferred larger side of a free slot, and the smallest acceptable one. */
-const TARGET = 0.36
+const TARGET = 0.4
 const MIN_SIZE = 0.12
 /** Slots may magnify a chain up to this much over the drawing: along the short
  *  side of a very narrow drawing it is otherwise too small to read. */
@@ -169,7 +169,8 @@ function buildGrid(layout: RenderLayout, ink: PointPath): Grid {
   const edge = px(EDGE)
   block(0, 0, edge, h - 1)
   block(w - 1 - edge, 0, w - 1, h - 1)
-  block(0, 0, w - 1, edge)
+  // The equation: the whole top strip.
+  block(0, 0, w - 1, px(equationStrip(layout)))
 
   const sum = new Int32Array((w + 1) * (h + 1))
   for (let y = 0; y < h; y++) {

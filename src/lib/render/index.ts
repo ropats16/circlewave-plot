@@ -11,7 +11,7 @@ import type { Bloom, Bounds } from './bloom'
 import { bloomStrength, lineWidth } from './density'
 import { evaluateChains, sampleClosedPath } from './epicycles'
 import { colorMask, ghostMask } from './ghost'
-import { computeLayout, normToScreen } from './layout'
+import { computeLayout, normToScreen, restingRect } from './layout'
 import type { Point2D, RenderLayout } from './layout'
 import { LOOKS } from './looks'
 import { applyPlacement, canvasShape, solvePlacement } from './placement'
@@ -82,6 +82,14 @@ function appendTraceSegments(
 
 /** Seconds the circles take to fade once the drawing is finished. */
 const FADE_SECONDS = 0.6
+/** Then the drawing glides into the room they leave, from and to these seconds. */
+const GLIDE = { from: 0.3, to: 1.7 }
+
+/** Slow start, slow end: 0..1. */
+function ease(t: number): number {
+  const u = Math.min(1, Math.max(0, t))
+  return u * u * u * (u * (6 * u - 15) + 10)
+}
 
 export function createRenderer(scene: Scene): Renderer {
   const look = LOOKS[scene.look]
@@ -138,6 +146,8 @@ export function createRenderer(scene: Scene): Renderer {
     }
 
     bloom?.dispose()
+    releaseSurface(original)
+    original = null
     unlit = null
     bloom = look.bloom > 0 ? createBloom(width, height) : null
     surfaceWidth = width
@@ -149,25 +159,30 @@ export function createRenderer(scene: Scene): Renderer {
     return true
   }
 
-  // Backdrop and the user's picture, painted once per canvas size.
+  // Painted once per canvas size.
   let backdrop: OffscreenSurface | null = null
 
   function paintBackdrop(ctx: Canvas2DContext, layout: RenderLayout): void {
     ctx.save()
     look.backdrop(ctx, layout)
     ctx.restore()
+  }
+
+  // The user's picture as a faint drawing, made once per size.
+  let original: OffscreenSurface | null = null
+
+  function drawOriginal(ctx: Canvas2DContext, layout: RenderLayout): void {
     if (!scene.showGhost || !scene.ghost) return
     const { x, y, width, height } = layout.drawRect
-    const mask = scene.ghostIsMask ? null : ghostMask(scene.ghost)
-    const picture = colorMask(mask ?? scene.ghost, width, height, look.original.color)
-    if (picture) {
-      ctx.save()
-      ctx.globalAlpha = look.original.opacity
-      ctx.drawImage(picture, x, y, width, height)
-      ctx.restore()
+    if (!original) {
+      const mask = scene.ghostIsMask ? null : ghostMask(scene.ghost)
+      original = colorMask(mask ?? scene.ghost, width, height, look.original.color)
+      releaseSurface(mask)
     }
-    releaseSurface(mask)
-    releaseSurface(picture)
+    if (!original) return
+    ctx.globalAlpha = look.original.opacity
+    ctx.drawImage(original, x, y, width, height)
+    ctx.globalAlpha = 1
   }
 
   function drawBackdrop(ctx: Canvas2DContext, layout: RenderLayout): void {
@@ -322,6 +337,18 @@ export function createRenderer(scene: Scene): Renderer {
         ctx.restore()
       }
 
+      const sinceEnd = frame.phase === 'endcard' ? frame.time - roundsEnd(scene.timeline) : 0
+      const glide = ease((sinceEnd - GLIDE.from) / (GLIDE.to - GLIDE.from))
+      ctx.save()
+      if (glide > 0) {
+        const { drawRect } = layout
+        const rest = restingRect(layout)
+        const grow = 1 + (rest.width / drawRect.width - 1) * glide
+        ctx.translate(drawRect.x + (rest.x - drawRect.x) * glide, drawRect.y + (rest.y - drawRect.y) * glide)
+        ctx.scale(grow, grow)
+        ctx.translate(-drawRect.x, -drawRect.y)
+      }
+      drawOriginal(ctx, layout)
       if (hasSurfaces && currTraceSurface) {
         const old = look.previous * (1 - frame.progress * 1.1)
         if (frame.phase === 'round' && hasPrevTrace && prevTraceSurface && old > 0) {
@@ -338,9 +365,9 @@ export function createRenderer(scene: Scene): Renderer {
         // Fallback when running without offscreen canvas (e.g. minimal mock ctx in node tests)
         appendTraceSegments(ctx, roundData.path, layout, look.line, width, 0, targetIdx)
       }
+      ctx.restore()
 
       // The circles, until they fade after the last round.
-      const sinceEnd = frame.phase === 'endcard' ? frame.time - roundsEnd(scene.timeline) : 0
       const visible = Math.max(0, 1 - sinceEnd / FADE_SECONDS)
       if (visible > 0) {
         // When every harmonic has an arm, the pen is their exact sum; otherwise it is
@@ -410,7 +437,9 @@ export function createRenderer(scene: Scene): Renderer {
       releaseSurface(currTraceSurface)
       releaseSurface(prevTraceSurface)
       releaseSurface(backdrop)
+      releaseSurface(original)
       backdrop = null
+      original = null
       bloom?.dispose()
       bloom = null
       currTraceSurface = null

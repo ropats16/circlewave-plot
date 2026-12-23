@@ -197,12 +197,14 @@ export const sakura: Look = {
   bloom: 0,
   previous: 0.13,
   original: { color: '#17284a', opacity: 0.22 },
-  textAt: 'corner',
+  equationWidth: 0.69, // short of the blossoms
 
   backdrop(ctx, { width, height, unit }) {
-    // A square leaves the least room around the drawing. Lower branch above the equation.
+    // A square leaves the least room around the drawing. Lower branch above the count,
+    // upper one small enough to leave the equation clear.
     const square = Math.max(width, height) < unit * 1.2
-    grove(ctx, width, height, unit * (square ? 0.33 : 0.37), 0.38, unit * 0.19)
+    const size = unit * (square ? 0.33 : 0.37)
+    grove(ctx, width, height, size, 0.38, unit * 0.19, size * 0.84)
   },
 
   // A few petals falling around the drawing, never across it or the text.
